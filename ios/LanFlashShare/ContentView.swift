@@ -101,6 +101,7 @@ final class ShareViewModel: ObservableObject {
 }
 
 struct ContentView: View {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @StateObject private var vm = ShareViewModel()
     @State private var showPicker = false
 
@@ -112,8 +113,12 @@ struct ContentView: View {
         vm.remoteFiles.reduce(0) { $0 + $1.size }
     }
 
+    private var isRegularWidth: Bool {
+        horizontalSizeClass == .regular
+    }
+
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: isRegularWidth ? 16 : 12) {
             // Top Brand Header
             HStack(spacing: 10) {
                 ZStack {
@@ -131,7 +136,7 @@ struct ContentView: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("局域网极速快传")
-                        .font(.system(size: 18, weight: .bold))
+                        .font(.system(size: isRegularWidth ? 20 : 18, weight: .bold))
                         .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
                     Text("免登录 · 局域网广播 · 6线程并发")
                         .font(.system(size: 11))
@@ -151,174 +156,23 @@ struct ContentView: View {
             }
             .padding(.top, 4)
 
-            // Local Share Card
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("本机分享")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
-                    Spacer()
-                    Button("+ 选择文件") {
-                        showPicker = true
-                    }
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(Color(red: 0.063, green: 0.725, blue: 0.506))
-                    .clipShape(Capsule())
-
-                    Button("清空") {
-                        vm.clearShared()
-                    }
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(Color(red: 0.278, green: 0.333, blue: 0.412))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(Color(red: 0.945, green: 0.961, blue: 0.976))
-                    .clipShape(Capsule())
+            if isRegularWidth {
+                HStack(spacing: 16) {
+                    localShareCard
+                    remoteFilesCard
                 }
-
-                Text(vm.sharedFiles.isEmpty
-                     ? "未分享文件 · 端口: \(vm.serverPort)"
-                     : "正在匿名分享 \(vm.sharedFiles.count) 个文件 (共 \(Protocol.formatSize(sharedTotalBytes))) · 端口: \(vm.serverPort)")
-                    .font(.system(size: 12))
-                    .foregroundColor(Color(red: 0.392, green: 0.455, blue: 0.545))
-
-                if vm.sharedFiles.isEmpty {
-                    Spacer()
-                    Text("点击右上角「+ 选择文件」\n同局域网设备打开即可匿名看见并下载")
-                        .font(.system(size: 12))
-                        .multilineTextAlignment(.center)
-                        .foregroundColor(Color(red: 0.580, green: 0.639, blue: 0.722))
-                        .frame(maxWidth: .infinity)
-                    Spacer()
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 6) {
-                            ForEach(vm.sharedFiles) { file in
-                                HStack(spacing: 10) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(file.name)
-                                            .font(.system(size: 14, weight: .bold))
-                                            .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                        Text(Protocol.formatSize(file.size))
-                                            .font(.system(size: 11))
-                                            .foregroundColor(Color(red: 0.392, green: 0.455, blue: 0.545))
-                                    }
-                                    Spacer()
-                                    Button("移除") {
-                                        vm.removeShared(fid: file.fid)
-                                    }
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundColor(Color(red: 0.863, green: 0.149, blue: 0.149))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(Color(red: 0.996, green: 0.886, blue: 0.886))
-                                    .clipShape(Capsule())
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
-                                .background(Color(red: 0.973, green: 0.980, blue: 0.988))
-                                .cornerRadius(10)
-                            }
-                        }
-                    }
+                .frame(maxHeight: .infinity)
+            } else {
+                VStack(spacing: 12) {
+                    localShareCard
+                    remoteFilesCard
                 }
+                .frame(maxHeight: .infinity)
             }
-            .padding(12)
-            .frame(maxHeight: .infinity)
-            .background(Color.white)
-            .cornerRadius(16)
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(red: 0.886, green: 0.910, blue: 0.941), lineWidth: 1))
-
-            // Remote LAN Files Card
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("局域网可下载")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
-                    Spacer()
-                    Button("刷新") {
-                        vm.refreshRemote()
-                    }
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(Color(red: 0.278, green: 0.333, blue: 0.412))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(Color(red: 0.945, green: 0.961, blue: 0.976))
-                    .clipShape(Capsule())
-
-                    Button("全部下载") {
-                        vm.startDownload(queue: vm.remoteFiles)
-                    }
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(Color(red: 0.145, green: 0.388, blue: 0.922))
-                    .clipShape(Capsule())
-                }
-
-                Text(vm.remoteFiles.isEmpty
-                     ? "暂未发现局域网分享文件 (确保在同一 Wi-Fi)"
-                     : "发现 \(vm.remoteFiles.count) 个可下载文件 (共 \(Protocol.formatSize(remoteTotalBytes)))")
-                    .font(.system(size: 12))
-                    .foregroundColor(Color(red: 0.392, green: 0.455, blue: 0.545))
-
-                if vm.remoteFiles.isEmpty {
-                    Spacer()
-                    Text("暂未发现局域网分享文件\n确保设备处于同一 Wi-Fi 后点击「刷新」")
-                        .font(.system(size: 12))
-                        .multilineTextAlignment(.center)
-                        .foregroundColor(Color(red: 0.580, green: 0.639, blue: 0.722))
-                        .frame(maxWidth: .infinity)
-                    Spacer()
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 6) {
-                            ForEach(vm.remoteFiles) { item in
-                                HStack(spacing: 10) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.name)
-                                            .font(.system(size: 14, weight: .bold))
-                                            .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                        Text("\(Protocol.formatSize(item.size)) · \(item.ip):\(item.port)")
-                                            .font(.system(size: 11))
-                                            .foregroundColor(Color(red: 0.392, green: 0.455, blue: 0.545))
-                                    }
-                                    Spacer()
-                                    Button("下载") {
-                                        vm.startDownload(queue: [item])
-                                    }
-                                    .font(.system(size: 12, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 7)
-                                    .background(Color(red: 0.063, green: 0.725, blue: 0.506))
-                                    .clipShape(Capsule())
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
-                                .background(Color(red: 0.973, green: 0.980, blue: 0.988))
-                                .cornerRadius(10)
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(12)
-            .frame(maxHeight: .infinity)
-            .background(Color.white)
-            .cornerRadius(16)
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(red: 0.886, green: 0.910, blue: 0.941), lineWidth: 1))
 
             // Speed & Progress Card
-            VStack(alignment: .leading, spacing: 8) {
+                        .font(.system(size: 15, weight: .bold))
+                VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Text(vm.statusText)
                         .font(.system(size: 12, weight: .bold))
@@ -350,7 +204,7 @@ struct ContentView: View {
             .cornerRadius(16)
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(red: 0.886, green: 0.910, blue: 0.941), lineWidth: 1))
         }
-        .padding(14)
+        .padding(isRegularWidth ? 20 : 14)
         .background(Color(red: 0.945, green: 0.961, blue: 0.976).ignoresSafeArea())
         .fileImporter(
             isPresented: $showPicker,
@@ -361,5 +215,173 @@ struct ContentView: View {
                 vm.addFiles(urls: urls)
             }
         }
+    }
+
+    private var localShareCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("本机分享")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
+                Spacer()
+                Button("+ 选择文件") {
+                    showPicker = true
+                }
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Color(red: 0.063, green: 0.725, blue: 0.506))
+                .clipShape(Capsule())
+
+                Button("清空") {
+                    vm.clearShared()
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(Color(red: 0.278, green: 0.333, blue: 0.412))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Color(red: 0.945, green: 0.961, blue: 0.976))
+                .clipShape(Capsule())
+            }
+
+            Text(vm.sharedFiles.isEmpty
+                 ? "未分享文件 · 端口: \(vm.serverPort)"
+                 : "正在匿名分享 \(vm.sharedFiles.count) 个文件 (共 \(Protocol.formatSize(sharedTotalBytes))) · 端口: \(vm.serverPort)")
+                .font(.system(size: 12))
+                .foregroundColor(Color(red: 0.392, green: 0.455, blue: 0.545))
+
+            if vm.sharedFiles.isEmpty {
+                Spacer()
+                Text("点击右上角「+ 选择文件」\n同局域网设备打开即可匿名看见并下载")
+                    .font(.system(size: 12))
+                    .multilineTextAlignment(.center)
+                    .foregroundColor(Color(red: 0.580, green: 0.639, blue: 0.722))
+                    .frame(maxWidth: .infinity)
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 6) {
+                        ForEach(vm.sharedFiles) { file in
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(file.name)
+                                        .font(.system(size: 14, weight: .bold))
+                                        .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Text(Protocol.formatSize(file.size))
+                                        .font(.system(size: 11))
+                                        .foregroundColor(Color(red: 0.392, green: 0.455, blue: 0.545))
+                                }
+                                Spacer()
+                                Button("移除") {
+                                    vm.removeShared(fid: file.fid)
+                                }
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundColor(Color(red: 0.863, green: 0.149, blue: 0.149))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color(red: 0.996, green: 0.886, blue: 0.886))
+                                .clipShape(Capsule())
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(Color(red: 0.973, green: 0.980, blue: 0.988))
+                            .cornerRadius(10)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(isRegularWidth ? 16 : 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.white)
+        .cornerRadius(16)
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(red: 0.886, green: 0.910, blue: 0.941), lineWidth: 1))
+    }
+
+    private var remoteFilesCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("局域网可下载")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
+                Spacer()
+                Button("刷新") {
+                    vm.refreshRemote()
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(Color(red: 0.278, green: 0.333, blue: 0.412))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Color(red: 0.945, green: 0.961, blue: 0.976))
+                .clipShape(Capsule())
+
+                Button("全部下载") {
+                    vm.startDownload(queue: vm.remoteFiles)
+                }
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Color(red: 0.145, green: 0.388, blue: 0.922))
+                .clipShape(Capsule())
+            }
+
+            Text(vm.remoteFiles.isEmpty
+                 ? "暂未发现局域网分享文件 (确保在同一 Wi-Fi)"
+                 : "发现 \(vm.remoteFiles.count) 个可下载文件 (共 \(Protocol.formatSize(remoteTotalBytes)))")
+                .font(.system(size: 12))
+                .foregroundColor(Color(red: 0.392, green: 0.455, blue: 0.545))
+
+            if vm.remoteFiles.isEmpty {
+                Spacer()
+                Text("暂未发现局域网分享文件\n确保设备处于同一 Wi-Fi 后点击「刷新」")
+                    .font(.system(size: 12))
+                    .multilineTextAlignment(.center)
+                    .foregroundColor(Color(red: 0.580, green: 0.639, blue: 0.722))
+                    .frame(maxWidth: .infinity)
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 6) {
+                        ForEach(vm.remoteFiles) { item in
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.name)
+                                        .font(.system(size: 14, weight: .bold))
+                                        .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Text("\(Protocol.formatSize(item.size)) · \(item.ip):\(item.port)")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(Color(red: 0.392, green: 0.455, blue: 0.545))
+                                }
+                                Spacer()
+                                Button("下载") {
+                                    vm.startDownload(queue: [item])
+                                }
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7)
+                                .background(Color(red: 0.063, green: 0.725, blue: 0.506))
+                                .clipShape(Capsule())
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(Color(red: 0.973, green: 0.980, blue: 0.988))
+                            .cornerRadius(10)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(isRegularWidth ? 16 : 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.white)
+        .cornerRadius(16)
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(red: 0.886, green: 0.910, blue: 0.941), lineWidth: 1))
     }
 }
