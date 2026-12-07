@@ -171,8 +171,7 @@ struct ContentView: View {
             }
 
             // Speed & Progress Card
-                        .font(.system(size: 15, weight: .bold))
-                VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Text(vm.statusText)
                         .font(.system(size: 12, weight: .bold))
