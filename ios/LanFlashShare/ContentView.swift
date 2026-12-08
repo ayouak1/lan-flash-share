@@ -7,7 +7,8 @@ final class ShareViewModel: ObservableObject {
     @Published var chatMessages: [ChatMessage] = []
     @Published var onlinePeerCount: Int = 0
     @Published var serverPort: Int = Int(Protocol.defaultHttpPort)
-    @Published var statusText: String = "就绪 · 保存至「文件」App / LanShare"
+    @Published var downloadDirName: String = MultiDownloader.currentDownloadFolderName()
+    @Published var statusText: String = "就绪 · 保存至 \(MultiDownloader.currentDownloadFolderName())"
     @Published var progressValue: Double = 0
     @Published var isDownloading: Bool = false
 
@@ -64,6 +65,12 @@ final class ShareViewModel: ObservableObject {
         discovery.sendChatMessage(senderName: senderName, text: text)
     }
 
+    func setCustomDownloadDir(_ url: URL) {
+        MultiDownloader.saveCustomDownloadDirectory(url)
+        downloadDirName = MultiDownloader.currentDownloadFolderName()
+        statusText = "就绪 · 保存至 \(downloadDirName)"
+    }
+
     func refreshRemote() {
         discovery.sendDiscoverProbe()
     }
@@ -95,7 +102,7 @@ final class ShareViewModel: ObservableObject {
                 }
                 DispatchQueue.main.async {
                     self?.progressValue = 1.0
-                    self?.statusText = "全部下载完成！可在「文件」App → LanShare 查看"
+                    self?.statusText = "全部下载完成！已保存至 \(self?.downloadDirName ?? "LanShare")"
                     self?.isDownloading = false
                 }
             } catch is CancellationError {
@@ -119,9 +126,11 @@ struct ContentView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @StateObject private var vm = ShareViewModel()
     @State private var showPicker = false
+    @State private var showDirPicker = false
     @State private var selectedTab: Int = 0
     @State private var nickname: String = ""
     @State private var chatInput: String = ""
+    @State private var copiedHint: Bool = false
 
     private var sharedTotalBytes: Int64 {
         vm.sharedFiles.reduce(0) { $0 + $1.size }
@@ -174,11 +183,38 @@ struct ContentView: View {
             }
             .padding(.top, 4)
 
-            Picker("", selection: $selectedTab) {
-                Text("文件传输").tag(0)
-                Text("局域网聊天 (\(vm.chatMessages.count))").tag(1)
+            // Custom Pill Tab Bar (crisp blue selected state on both iPhone & iPad)
+            HStack(spacing: 6) {
+                Button {
+                    selectedTab = 0
+                } label: {
+                    Text("文件传输")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(selectedTab == 0 ? .white : Color(red: 0.278, green: 0.333, blue: 0.412))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(selectedTab == 0 ? Color(red: 0.145, green: 0.388, blue: 0.922) : Color(red: 0.945, green: 0.961, blue: 0.976))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    selectedTab = 1
+                } label: {
+                    Text("局域网聊天 (\(vm.chatMessages.count))")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(selectedTab == 1 ? .white : Color(red: 0.278, green: 0.333, blue: 0.412))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(selectedTab == 1 ? Color(red: 0.145, green: 0.388, blue: 0.922) : Color(red: 0.945, green: 0.961, blue: 0.976))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
             }
-            .pickerStyle(.segmented)
+            .padding(4)
+            .background(Color.white)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(Color(red: 0.886, green: 0.910, blue: 0.941), lineWidth: 1))
 
             if selectedTab == 0 {
                 if isRegularWidth {
@@ -204,6 +240,16 @@ struct ContentView: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer()
+                        Button("下载目录") {
+                            showDirPicker = true
+                        }
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(Color(red: 0.145, green: 0.388, blue: 0.922))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color(red: 0.937, green: 0.965, blue: 1.0))
+                        .clipShape(Capsule())
+
                         if vm.isDownloading {
                             Text("\(Int(vm.progressValue * 100))%")
                                 .font(.system(size: 12, weight: .bold))
@@ -234,6 +280,7 @@ struct ContentView: View {
         }
         .padding(isRegularWidth ? 20 : 14)
         .background(Color(red: 0.945, green: 0.961, blue: 0.976).ignoresSafeArea())
+        .preferredColorScheme(.light)
         .onAppear {
             if nickname.isEmpty {
                 nickname = "匿名-\(String(vm.nodeId.prefix(4)))"
@@ -246,6 +293,15 @@ struct ContentView: View {
         ) { result in
             if case .success(let urls) = result {
                 vm.addFiles(urls: urls)
+            }
+        }
+        .fileImporter(
+            isPresented: $showDirPicker,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                vm.setCustomDownloadDir(url)
             }
         }
     }
@@ -424,6 +480,15 @@ struct ContentView: View {
                 Text("局域网聊天")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
+                if copiedHint {
+                    Text("已复制")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color(red: 0.063, green: 0.725, blue: 0.506))
+                        .clipShape(Capsule())
+                }
                 Spacer()
                 Text("在线节点: \(vm.onlinePeerCount)")
                     .font(.system(size: 11, weight: .bold))
@@ -440,6 +505,7 @@ struct ContentView: View {
                     .foregroundColor(Color(red: 0.278, green: 0.333, blue: 0.412))
                 TextField("输入匿名昵称", text: $nickname)
                     .font(.system(size: 13))
+                    .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(Color(red: 0.973, green: 0.980, blue: 0.988))
@@ -464,21 +530,35 @@ struct ContentView: View {
                         LazyVStack(alignment: .leading, spacing: 8) {
                             ForEach(vm.chatMessages) { msg in
                                 let isSelf = msg.senderId == vm.nodeId
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("[\(formatChatTime(msg.ts))] \(msg.senderName)\(isSelf ? " (我)" : "")")
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundColor(isSelf
-                                            ? Color(red: 0.020, green: 0.588, blue: 0.412)
-                                            : Color(red: 0.145, green: 0.388, blue: 0.922))
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text("[\(formatChatTime(msg.ts))] \(msg.senderName)\(isSelf ? " (我)" : "")")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundColor(isSelf
+                                                ? Color(red: 0.020, green: 0.588, blue: 0.412)
+                                                : Color(red: 0.145, green: 0.388, blue: 0.922))
+                                        Spacer()
+                                        Button("复制") {
+                                            copyText(msg.text)
+                                        }
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundColor(Color(red: 0.392, green: 0.455, blue: 0.545))
+                                    }
                                     Text(msg.text)
                                         .font(.system(size: 14))
                                         .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
+                                        .textSelection(.enabled)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 7)
                                 .background(Color(red: 0.973, green: 0.980, blue: 0.988))
                                 .cornerRadius(10)
+                                .contextMenu {
+                                    Button("复制文本") {
+                                        copyText(msg.text)
+                                    }
+                                }
                                 .id(msg.id)
                             }
                         }
@@ -496,6 +576,7 @@ struct ContentView: View {
             HStack(spacing: 8) {
                 TextField("输入消息...", text: $chatInput)
                     .font(.system(size: 14))
+                    .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
                     .background(Color(red: 0.973, green: 0.980, blue: 0.988))
@@ -519,6 +600,14 @@ struct ContentView: View {
         .background(Color.white)
         .cornerRadius(16)
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(red: 0.886, green: 0.910, blue: 0.941), lineWidth: 1))
+    }
+
+    private func copyText(_ text: String) {
+        UIPasteboard.general.string = text
+        copiedHint = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            copiedHint = false
+        }
     }
 
     private func sendChatFromUi() {

@@ -13,7 +13,8 @@ namespace LanFlashShare
     {
         private readonly HttpFileServer _server;
         private readonly UdpDiscovery _discovery;
-        private readonly string _downloadDir;
+        private string _downloadDir;
+        private readonly string _configDir;
 
         private ListView _lvShare;
         private ListView _lvRemote;
@@ -38,10 +39,23 @@ namespace LanFlashShare
 
         public MainForm()
         {
+            _configDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "LanShare");
             _downloadDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                 "Downloads",
                 "LanShare");
+            try
+            {
+                string cfgPath = Path.Combine(_configDir, "download_dir.txt");
+                if (File.Exists(cfgPath))
+                {
+                    string saved = File.ReadAllText(cfgPath).Trim();
+                    if (!string.IsNullOrEmpty(saved)) _downloadDir = saved;
+                }
+            }
+            catch { }
 
             _server = new HttpFileServer();
             _discovery = new UdpDiscovery(_server, true);
@@ -235,28 +249,56 @@ namespace LanFlashShare
 
             Button btnOpenDir = CreateFlatButton("目录", Color.FromArgb(226, 232, 240), Color.FromArgb(51, 65, 85));
             btnOpenDir.Dock = DockStyle.Right;
-            btnOpenDir.Width = 56;
+            btnOpenDir.Width = 50;
             btnOpenDir.Click += delegate
             {
                 if (!Directory.Exists(_downloadDir)) Directory.CreateDirectory(_downloadDir);
                 Process.Start("explorer.exe", "\"" + _downloadDir + "\"");
             };
 
+            Button btnChangeDir = CreateFlatButton("更改目录", Color.FromArgb(239, 246, 255), Color.FromArgb(37, 99, 235));
+            btnChangeDir.Dock = DockStyle.Right;
+            btnChangeDir.Width = 74;
+            btnChangeDir.Click += delegate
+            {
+                using (FolderBrowserDialog dlg = new FolderBrowserDialog())
+                {
+                    dlg.Description = "选择文件下载保存目录";
+                    dlg.SelectedPath = _downloadDir;
+                    if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(dlg.SelectedPath))
+                    {
+                        _downloadDir = dlg.SelectedPath;
+                        try
+                        {
+                            if (!Directory.Exists(_configDir)) Directory.CreateDirectory(_configDir);
+                            File.WriteAllText(Path.Combine(_configDir, "download_dir.txt"), _downloadDir);
+                        }
+                        catch { }
+                        if (!_isDownloading)
+                        {
+                            _lblSpeed.Text = string.Format("就绪 · 保存目录: {0}", _downloadDir);
+                        }
+                    }
+                }
+            };
+
             _btnDownloadAll = CreateFlatButton("全部下载", Color.FromArgb(37, 99, 235), Color.White);
             _btnDownloadAll.Dock = DockStyle.Right;
-            _btnDownloadAll.Width = 82;
+            _btnDownloadAll.Width = 76;
             _btnDownloadAll.Click += delegate { StartDownloadSelectedOrAll(true); };
 
             _btnDownloadSelected = CreateFlatButton("下载选中", Color.FromArgb(16, 185, 129), Color.White);
             _btnDownloadSelected.Dock = DockStyle.Right;
-            _btnDownloadSelected.Width = 82;
+            _btnDownloadSelected.Width = 76;
             _btnDownloadSelected.Click += delegate { StartDownloadSelectedOrAll(false); };
 
             Button btnRefresh = CreateFlatButton("刷新", Color.FromArgb(226, 232, 240), Color.FromArgb(51, 65, 85));
             btnRefresh.Dock = DockStyle.Right;
-            btnRefresh.Width = 56;
+            btnRefresh.Width = 50;
             btnRefresh.Click += delegate { _discovery.SendDiscoverProbe(); };
 
+            remoteHeader.Controls.Add(btnChangeDir);
+            remoteHeader.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 4 });
             remoteHeader.Controls.Add(btnOpenDir);
             remoteHeader.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6 });
             remoteHeader.Controls.Add(_btnDownloadAll);
@@ -387,6 +429,22 @@ namespace LanFlashShare
                 WordWrap = true,
                 DetectUrls = true
             };
+            ContextMenuStrip chatMenu = new ContextMenuStrip();
+            chatMenu.Items.Add("复制选中文本", null, delegate
+            {
+                if (!string.IsNullOrEmpty(_rtbChat.SelectedText))
+                {
+                    Clipboard.SetText(_rtbChat.SelectedText);
+                }
+            });
+            chatMenu.Items.Add("复制全部聊天记录", null, delegate
+            {
+                if (!string.IsNullOrEmpty(_rtbChat.Text))
+                {
+                    Clipboard.SetText(_rtbChat.Text);
+                }
+            });
+            _rtbChat.ContextMenuStrip = chatMenu;
             chatPanel.Controls.Add(_rtbChat);
             _rtbChat.BringToFront();
 

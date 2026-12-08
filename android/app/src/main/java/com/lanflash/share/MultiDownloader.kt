@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -91,9 +92,46 @@ object MultiDownloader {
     suspend fun downloadFile(
         context: Context,
         item: RemoteFileItem,
+        customTreeUri: Uri? = null,
         onProgress: (done: Long, total: Long, speedBytesPerSec: Double) -> Unit
     ): String = coroutineScope {
         val safeName = sanitizeFileName(item.name)
+
+        if (customTreeUri != null) {
+            val resolver = context.contentResolver
+            val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(
+                customTreeUri,
+                DocumentsContract.getTreeDocumentId(customTreeUri)
+            )
+            val docUri = DocumentsContract.createDocument(
+                resolver,
+                parentDocUri,
+                "application/octet-stream",
+                safeName
+            ) ?: throw IOException("无法在自定义目录创建文件")
+            try {
+                val pfd = resolver.openFileDescriptor(docUri, "rw")
+                    ?: throw IOException("无法打开自定义目录文件")
+                pfd.use { fd ->
+                    FileOutputStream(fd.fileDescriptor).channel.use { channel ->
+                        if (item.size <= 0L) {
+                            channel.truncate(0L)
+                            onProgress(0L, 0L, 0.0)
+                        } else {
+                            channel.truncate(item.size)
+                            downloadParallelToChannel(item, channel, onProgress)
+                        }
+                    }
+                }
+                return@coroutineScope safeName
+            } catch (t: Throwable) {
+                try {
+                    DocumentsContract.deleteDocument(resolver, docUri)
+                } catch (_: Throwable) {
+                }
+                throw t
+            }
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver

@@ -55,13 +55,47 @@ enum MultiDownloader {
         return cleaned
     }
 
-    static func downloadsDirectory() throws -> URL {
+    private static let customDirBookmarkKey = "customDownloadDirBookmark"
+
+    static func saveCustomDownloadDirectory(_ url: URL) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        if let data = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+            UserDefaults.standard.set(data, forKey: customDirBookmarkKey)
+        }
+    }
+
+    static func clearCustomDownloadDirectory() {
+        UserDefaults.standard.removeObject(forKey: customDirBookmarkKey)
+    }
+
+    static func currentDownloadFolderName() -> String {
+        if let data = UserDefaults.standard.data(forKey: customDirBookmarkKey) {
+            var stale = false
+            if let url = try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) {
+                return url.lastPathComponent
+            }
+        }
+        return "「文件」App / LanShare"
+    }
+
+    static func downloadsDirectoryAccess() throws -> (url: URL, scoped: Bool) {
+        if let data = UserDefaults.standard.data(forKey: customDirBookmarkKey) {
+            var stale = false
+            if let url = try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) {
+                let scoped = url.startAccessingSecurityScopedResource()
+                if FileManager.default.fileExists(atPath: url.path) {
+                    return (url, scoped)
+                }
+                if scoped { url.stopAccessingSecurityScopedResource() }
+            }
+        }
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
         let dir = docs.appendingPathComponent("LanShare", isDirectory: true)
         if !FileManager.default.fileExists(atPath: dir.path) {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
-        return dir
+        return (dir, false)
     }
 
     static func uniqueDestinationURL(in dir: URL, fileName: String) -> URL {
@@ -86,7 +120,11 @@ enum MultiDownloader {
         token: DownloadCancellationToken,
         onProgress: @escaping (_ done: Int64, _ total: Int64, _ speedBytesPerSec: Double) -> Void
     ) throws -> URL {
-        let dir = try downloadsDirectory()
+        let access = try downloadsDirectoryAccess()
+        let dir = access.url
+        defer {
+            if access.scoped { dir.stopAccessingSecurityScopedResource() }
+        }
         let destURL = uniqueDestinationURL(in: dir, fileName: item.name)
         let partURL = dir.appendingPathComponent(".\(destURL.lastPathComponent).part.\(UUID().uuidString.prefix(6))")
 

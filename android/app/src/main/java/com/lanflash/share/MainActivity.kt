@@ -1,6 +1,8 @@
 package com.lanflash.share
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -8,6 +10,7 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -72,13 +75,16 @@ class MainActivity : AppCompatActivity() {
     private val remoteAdapter = RemoteAdapter { item ->
         startDownload(listOf(item))
     }
-    private val chatAdapter = ChatAdapter()
+    private val chatAdapter = ChatAdapter { text ->
+        copyChatText(text)
+    }
 
     private var shareService: ShareService? = null
     private var bound = false
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var downloadJob: Job? = null
     private var currentRemoteItems: List<RemoteFileItem> = emptyList()
+    private var customTreeUri: Uri? = null
 
     private val pickFilesLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -95,6 +101,27 @@ class MainActivity : AppCompatActivity() {
             }
             shareService?.addSharedUris(uris)
             refreshSharedList()
+        }
+    }
+
+    private val pickDownloadDirLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (_: Throwable) {
+            }
+            customTreeUri = uri
+            getSharedPreferences("lan_share_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putString("custom_download_tree_uri", uri.toString())
+                .apply()
+            updateDownloadDirStatus()
+            Toast.makeText(this, "已更新自定义下载目录", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -236,11 +263,41 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        findViewById<Button>(R.id.btnDownloadDir).setOnClickListener {
+            pickDownloadDirLauncher.launch(customTreeUri)
+        }
+
+        val savedTree = getSharedPreferences("lan_share_prefs", Context.MODE_PRIVATE)
+            .getString("custom_download_tree_uri", null)
+        if (!savedTree.isNullOrEmpty()) {
+            try {
+                customTreeUri = Uri.parse(savedTree)
+            } catch (_: Throwable) {
+            }
+        }
+        updateDownloadDirStatus()
+
         requestNeededPermissions()
 
         val svcIntent = Intent(this, ShareService::class.java)
         ContextCompat.startForegroundService(this, svcIntent)
         bindService(svcIntent, serviceConn, Context.BIND_AUTO_CREATE)
+    }
+
+    private fun updateDownloadDirStatus() {
+        val label = if (customTreeUri != null) {
+            val seg = customTreeUri?.lastPathSegment?.substringAfterLast(':') ?: "自定义目录"
+            "自定义目录 ($seg)"
+        } else {
+            "Downloads/LanShare"
+        }
+        tvSpeed.text = "就绪 · 保存至 $label"
+    }
+
+    private fun copyChatText(text: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("LanChat", text))
+        Toast.makeText(this, "已复制聊天内容", Toast.LENGTH_SHORT).show()
     }
 
     private fun switchTab(showChat: Boolean) {
@@ -321,7 +378,7 @@ class MainActivity : AppCompatActivity() {
             try {
                 for ((idx, item) in queue.withIndex()) {
                     val saved = withContext(Dispatchers.IO) {
-                        MultiDownloader.downloadFile(applicationContext, item) { done, total, speed ->
+                        MultiDownloader.downloadFile(applicationContext, item, customTreeUri) { done, total, speed ->
                             runOnUiThread {
                                 if (isDestroyed) return@runOnUiThread
                                 val pct = if (total > 0) minOf(1000L, (done * 1000L) / total).toInt() else 1000
@@ -335,7 +392,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 progressBar.progress = 1000
                 tvProgressPct.text = "100%"
-                tvSpeed.text = "全部下载完成！已保存至 Downloads/LanShare"
+                tvSpeed.text = if (customTreeUri != null) "全部下载完成！已保存至自定义目录" else "全部下载完成！已保存至 Downloads/LanShare"
             } catch (_: CancellationException) {
                 progressBar.progress = 0
                 tvProgressPct.visibility = View.GONE
@@ -412,7 +469,9 @@ class MainActivity : AppCompatActivity() {
         override fun getItemCount(): Int = items.size
     }
 
-    private class ChatAdapter : RecyclerView.Adapter<ChatAdapter.VH>() {
+    private class ChatAdapter(
+        private val onCopy: (String) -> Unit
+    ) : RecyclerView.Adapter<ChatAdapter.VH>() {
         var selfNodeId: String = ""
         private var items: List<ChatMessage> = emptyList()
         private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
@@ -425,6 +484,7 @@ class MainActivity : AppCompatActivity() {
         class VH(v: View) : RecyclerView.ViewHolder(v) {
             val tvMeta: TextView = v.findViewById(R.id.tvChatMeta)
             val tvBody: TextView = v.findViewById(R.id.tvChatBody)
+            val btnCopy: TextView = v.findViewById(R.id.btnCopyChat)
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
@@ -439,6 +499,11 @@ class MainActivity : AppCompatActivity() {
             holder.tvMeta.text = if (isSelf) "[$timeStr] ${msg.senderName} (我)" else "[$timeStr] ${msg.senderName}"
             holder.tvMeta.setTextColor(Color.parseColor(if (isSelf) "#059669" else "#2563EB"))
             holder.tvBody.text = msg.text
+            holder.btnCopy.setOnClickListener { onCopy(msg.text) }
+            holder.itemView.setOnLongClickListener {
+                onCopy(msg.text)
+                true
+            }
         }
 
         override fun getItemCount(): Int = items.size
