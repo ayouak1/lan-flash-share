@@ -343,9 +343,8 @@ namespace LanFlashShare
                 GridLines = true,
                 BorderStyle = BorderStyle.FixedSingle
             };
-            _lvRemote.Columns.Add("文件名", 260);
-            _lvRemote.Columns.Add("大小", 90);
-            _lvRemote.Columns.Add("来源节点 (匿名)", 200);
+            _lvRemote.Columns.Add("文件名", 420);
+            _lvRemote.Columns.Add("大小", 110);
             _lvRemote.DoubleClick += delegate
             {
                 RemoteFileItem sel = GetFirstSelectedRemoteItem();
@@ -819,7 +818,6 @@ namespace LanFlashShare
                 totalSize += item.Size;
                 ListViewItem lvi = new ListViewItem(item.Name);
                 lvi.SubItems.Add(Protocol.FormatSize(item.Size));
-                lvi.SubItems.Add(string.Format("{0}:{1}", item.Ip, item.Port));
                 lvi.Tag = item;
                 _lvRemote.Items.Add(lvi);
             }

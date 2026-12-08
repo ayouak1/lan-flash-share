@@ -568,7 +568,7 @@ class MainActivity : AppCompatActivity() {
         override fun onBindViewHolder(holder: VH, position: Int) {
             val item = items[position]
             holder.tvName.text = item.name
-            holder.tvMeta.text = "${Protocol.formatSize(item.size)} · ${item.ip}:${item.port}"
+            holder.tvMeta.text = Protocol.formatSize(item.size)
             if (Protocol.isImageFile(item.name)) {
                 holder.btnPreview.visibility = View.VISIBLE
                 holder.btnPreview.setOnClickListener { onPreview(item) }
