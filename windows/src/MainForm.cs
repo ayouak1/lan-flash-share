@@ -475,20 +475,17 @@ namespace LanFlashShare
             ContextMenuStrip chatMenu = new ContextMenuStrip();
             chatMenu.Items.Add("复制选中/当前行", null, delegate
             {
-                string target = _rtbChat.SelectedText;
-                if (string.IsNullOrEmpty(target) && _rtbChat.Lines.Length > 0)
+                BeginInvoke(new Action(delegate
                 {
-                    int lineIdx = _rtbChat.GetLineFromCharIndex(lastRightClickChar);
-                    if (lineIdx >= 0 && lineIdx < _rtbChat.Lines.Length)
-                    {
-                        target = _rtbChat.Lines[lineIdx];
-                    }
-                }
-                SafeSetClipboardText(target);
+                    CopyFromRichTextBox(copyAll: false, fallbackCharIndex: lastRightClickChar);
+                }));
             });
             chatMenu.Items.Add("复制全部聊天记录", null, delegate
             {
-                SafeSetClipboardText(_rtbChat.Text);
+                BeginInvoke(new Action(delegate
+                {
+                    CopyFromRichTextBox(copyAll: true, fallbackCharIndex: 0);
+                }));
             });
             _rtbChat.ContextMenuStrip = chatMenu;
             chatPanel.Controls.Add(_rtbChat);
@@ -530,55 +527,50 @@ namespace LanFlashShare
             bottomPanel.Controls.Add(_progressBar);
         }
 
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern bool OpenClipboard(IntPtr hWndNewOwner);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern bool CloseClipboard();
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern bool EmptyClipboard();
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
-
-        private void SafeSetClipboardText(string text)
+        private void CopyFromRichTextBox(bool copyAll, int fallbackCharIndex)
         {
-            if (string.IsNullOrEmpty(text)) return;
+            if (IsDisposed || _rtbChat == null || _rtbChat.TextLength == 0) return;
+
+            int oldStart = _rtbChat.SelectionStart;
+            int oldLen = _rtbChat.SelectionLength;
             try
             {
-                Clipboard.SetDataObject(text, true, 5, 30);
-                _lblChatStatus.Text = string.Format("已复制 {0} 个字符到剪贴板", text.Length);
-                return;
-            }
-            catch { }
-
-            for (int attempt = 0; attempt < 10; attempt++)
-            {
-                if (OpenClipboard(this.Handle))
+                if (copyAll)
                 {
-                    try
+                    _rtbChat.SelectAll();
+                }
+                else if (_rtbChat.SelectionLength == 0 && _rtbChat.Lines.Length > 0)
+                {
+                    int lineIdx = _rtbChat.GetLineFromCharIndex(fallbackCharIndex);
+                    if (lineIdx >= 0 && lineIdx < _rtbChat.Lines.Length)
                     {
-                        EmptyClipboard();
-                        IntPtr hGlobal = Marshal.StringToHGlobalUni(text);
-                        if (SetClipboardData(13, hGlobal) == IntPtr.Zero)
+                        int lineStart = _rtbChat.GetFirstCharIndexFromLine(lineIdx);
+                        int lineLen = _rtbChat.Lines[lineIdx].Length;
+                        if (lineStart >= 0 && lineLen > 0)
                         {
-                            Marshal.FreeHGlobal(hGlobal);
+                            _rtbChat.Select(lineStart, lineLen);
                         }
-                        else
-                        {
-                            _lblChatStatus.Text = string.Format("已复制 {0} 个字符到剪贴板", text.Length);
-                            return;
-                        }
-                    }
-                    finally
-                    {
-                        CloseClipboard();
                     }
                 }
-                Thread.Sleep(25);
+
+                if (_rtbChat.SelectionLength > 0)
+                {
+                    int copiedLen = _rtbChat.SelectionLength;
+                    _rtbChat.Copy();
+                    _lblChatStatus.Text = string.Format("已复制 {0} 个字符到剪贴板", copiedLen);
+                }
             }
-            _lblChatStatus.Text = "复制失败：剪贴板正被其他程序占用";
+            catch (Exception ex)
+            {
+                _lblChatStatus.Text = "复制失败: " + ex.Message;
+            }
+            finally
+            {
+                if (copyAll || oldLen == 0)
+                {
+                    _rtbChat.Select(oldStart, oldLen);
+                }
+            }
         }
 
         private static Panel CreateCardPanel()
