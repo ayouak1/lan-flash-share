@@ -461,17 +461,11 @@ namespace LanFlashShare
             ContextMenuStrip chatMenu = new ContextMenuStrip();
             chatMenu.Items.Add("复制选中文本", null, delegate
             {
-                if (!string.IsNullOrEmpty(_rtbChat.SelectedText))
-                {
-                    Clipboard.SetText(_rtbChat.SelectedText);
-                }
+                SafeSetClipboardText(_rtbChat.SelectedText);
             });
             chatMenu.Items.Add("复制全部聊天记录", null, delegate
             {
-                if (!string.IsNullOrEmpty(_rtbChat.Text))
-                {
-                    Clipboard.SetText(_rtbChat.Text);
-                }
+                SafeSetClipboardText(_rtbChat.Text);
             });
             _rtbChat.ContextMenuStrip = chatMenu;
             chatPanel.Controls.Add(_rtbChat);
@@ -511,6 +505,19 @@ namespace LanFlashShare
                 Value = 0
             };
             bottomPanel.Controls.Add(_progressBar);
+        }
+
+        private void SafeSetClipboardText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            try
+            {
+                Clipboard.SetDataObject(text, true, 10, 50);
+            }
+            catch (Exception ex)
+            {
+                _lblSpeed.Text = "复制失败（剪贴板被占用）: " + ex.Message;
+            }
         }
 
         private static Panel CreateCardPanel()
