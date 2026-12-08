@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 import UniformTypeIdentifiers
 
 final class ShareViewModel: ObservableObject {
@@ -126,6 +127,7 @@ struct ContentView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @StateObject private var vm = ShareViewModel()
     @State private var showPicker = false
+    @State private var showPhotoPicker = false
     @State private var showDirPicker = false
     @State private var selectedTab: Int = 0
     @State private var nickname: String = ""
@@ -287,27 +289,14 @@ struct ContentView: View {
                 nickname = "匿名-\(String(vm.nodeId.prefix(4)))"
             }
         }
-        .fileImporter(
-            isPresented: $showPicker,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: true
-        ) { result in
-            if case .success(let urls) = result {
-                vm.addFiles(urls: urls)
-            }
-        }
-        .fileImporter(
-            isPresented: $showDirPicker,
-            allowedContentTypes: [.folder],
-            allowsMultipleSelection: false
-        ) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                vm.setCustomDownloadDir(url)
-            }
-        }
         .sheet(item: $previewItem) { item in
             ImagePreviewSheet(item: item) {
                 vm.startDownload(queue: [item])
+            }
+        }
+        .sheet(isPresented: $showPhotoPicker) {
+            PhotoLibraryPicker { urls in
+                vm.addFiles(urls: urls)
             }
         }
     }
@@ -319,14 +308,33 @@ struct ContentView: View {
                     .font(.system(size: 15, weight: .bold))
                     .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
                 Spacer()
-                Button("+ 选择文件") {
+                Button("+ 文件") {
                     showPicker = true
                 }
                 .font(.system(size: 12, weight: .bold))
                 .foregroundColor(.white)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 11)
                 .padding(.vertical, 7)
                 .background(Color(red: 0.063, green: 0.725, blue: 0.506))
+                .clipShape(Capsule())
+                .fileImporter(
+                    isPresented: $showPicker,
+                    allowedContentTypes: [.item],
+                    allowsMultipleSelection: true
+                ) { result in
+                    if case .success(let urls) = result {
+                        vm.addFiles(urls: urls)
+                    }
+                }
+
+                Button("+ 相册") {
+                    showPhotoPicker = true
+                }
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .background(Color(red: 0.145, green: 0.388, blue: 0.922))
                 .clipShape(Capsule())
 
                 Button("清空") {
@@ -489,6 +497,15 @@ struct ContentView: View {
         .background(Color.white)
         .cornerRadius(16)
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(red: 0.886, green: 0.910, blue: 0.941), lineWidth: 1))
+        .fileImporter(
+            isPresented: $showDirPicker,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                vm.setCustomDownloadDir(url)
+            }
+        }
     }
 
     private var chatCard: some View {
@@ -735,5 +752,67 @@ private struct ImagePreviewSheet: View {
                 statusMsg = "\(Int(img.size.width))×\(Int(img.size.height)) · \(Protocol.formatSize(item.size))"
             }
         }.resume()
+    }
+}
+
+private struct PhotoLibraryPicker: UIViewControllerRepresentable {
+    let onPicked: ([URL]) -> Void
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration(photoLibrary: .shared())
+        config.selectionLimit = 0
+        config.filter = .any(of: [.images, .videos])
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPicked: onPicked)
+    }
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let onPicked: ([URL]) -> Void
+
+        init(onPicked: @escaping ([URL]) -> Void) {
+            self.onPicked = onPicked
+        }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            picker.dismiss(animated: true)
+            guard !results.isEmpty else { return }
+
+            let group = DispatchGroup()
+            let lock = NSLock()
+            var urls: [URL] = []
+            let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("LanSharePicker", isDirectory: true)
+            try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+            for res in results {
+                let provider = res.itemProvider
+                let typeId = provider.registeredTypeIdentifiers.first ?? UTType.item.identifier
+                group.enter()
+                provider.loadFileRepresentation(forTypeIdentifier: typeId) { srcUrl, _ in
+                    defer { group.leave() }
+                    guard let srcUrl = srcUrl else { return }
+                    let name = srcUrl.lastPathComponent
+                    let dstUrl = tempDir.appendingPathComponent("\(UUID().uuidString.prefix(6))_\(name)")
+                    do {
+                        try FileManager.default.copyItem(at: srcUrl, to: dstUrl)
+                        lock.lock()
+                        urls.append(dstUrl)
+                        lock.unlock()
+                    } catch { }
+                }
+            }
+
+            group.notify(queue: .main) {
+                if !urls.isEmpty {
+                    self.onPicked(urls)
+                }
+            }
+        }
     }
 }
