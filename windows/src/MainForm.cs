@@ -459,12 +459,37 @@ namespace LanFlashShare
                 WordWrap = true,
                 DetectUrls = true
             };
-            int lastRightClickChar = 0;
+            int lastRightClickChar = -1;
             _rtbChat.MouseDown += delegate(object sender, MouseEventArgs e)
             {
                 if (e.Button == MouseButtons.Right)
                 {
-                    lastRightClickChar = _rtbChat.GetCharIndexFromPosition(e.Location);
+                    if (_rtbChat.TextLength == 0)
+                    {
+                        lastRightClickChar = -1;
+                        return;
+                    }
+                    Point pt = e.Location;
+                    int lastIdx = Math.Max(0, _rtbChat.TextLength - 1);
+                    Point lastPos = _rtbChat.GetPositionFromCharIndex(lastIdx);
+                    int lineHeight = (int)Math.Ceiling(_rtbChat.Font.GetHeight()) + 4;
+                    if (pt.Y > lastPos.Y + lineHeight)
+                    {
+                        lastRightClickChar = -1;
+                    }
+                    else
+                    {
+                        int ch = _rtbChat.GetCharIndexFromPosition(pt);
+                        int lineIdx = _rtbChat.GetLineFromCharIndex(ch);
+                        if (lineIdx >= 0 && lineIdx < _rtbChat.Lines.Length && !string.IsNullOrEmpty(_rtbChat.Lines[lineIdx]))
+                        {
+                            lastRightClickChar = ch;
+                        }
+                        else
+                        {
+                            lastRightClickChar = -1;
+                        }
+                    }
                 }
             };
             _rtbChat.LinkClicked += delegate(object sender, LinkClickedEventArgs e)
@@ -473,20 +498,43 @@ namespace LanFlashShare
             };
 
             ContextMenuStrip chatMenu = new ContextMenuStrip();
-            chatMenu.Items.Add("复制选中/当前行", null, delegate
+            ToolStripMenuItem itemCopySel = new ToolStripMenuItem("复制选中文本", null, delegate
             {
                 BeginInvoke(new Action(delegate
                 {
-                    CopyFromRichTextBox(copyAll: false, fallbackCharIndex: lastRightClickChar);
+                    CopyFromRichTextBox(copyAll: false, fallbackCharIndex: -1);
                 }));
             });
-            chatMenu.Items.Add("复制全部聊天记录", null, delegate
+            ToolStripMenuItem itemCopyLine = new ToolStripMenuItem("复制当前行", null, delegate
+            {
+                int targetChar = lastRightClickChar;
+                BeginInvoke(new Action(delegate
+                {
+                    CopyFromRichTextBox(copyAll: false, fallbackCharIndex: targetChar);
+                }));
+            });
+            ToolStripMenuItem itemCopyAll = new ToolStripMenuItem("复制全部聊天记录", null, delegate
             {
                 BeginInvoke(new Action(delegate
                 {
-                    CopyFromRichTextBox(copyAll: true, fallbackCharIndex: 0);
+                    CopyFromRichTextBox(copyAll: true, fallbackCharIndex: -1);
                 }));
             });
+            chatMenu.Items.Add(itemCopySel);
+            chatMenu.Items.Add(itemCopyLine);
+            chatMenu.Items.Add(itemCopyAll);
+            chatMenu.Opening += delegate(object sender, System.ComponentModel.CancelEventArgs e)
+            {
+                if (_rtbChat.TextLength == 0)
+                {
+                    e.Cancel = true;
+                    return;
+                }
+                bool hasSel = _rtbChat.SelectionLength > 0;
+                itemCopySel.Visible = hasSel;
+                itemCopyLine.Visible = !hasSel && lastRightClickChar >= 0;
+                itemCopyAll.Visible = true;
+            };
             _rtbChat.ContextMenuStrip = chatMenu;
             chatPanel.Controls.Add(_rtbChat);
             _rtbChat.BringToFront();
@@ -539,7 +587,7 @@ namespace LanFlashShare
                 {
                     _rtbChat.SelectAll();
                 }
-                else if (_rtbChat.SelectionLength == 0 && _rtbChat.Lines.Length > 0)
+                else if (_rtbChat.SelectionLength == 0 && fallbackCharIndex >= 0 && _rtbChat.Lines.Length > 0)
                 {
                     int lineIdx = _rtbChat.GetLineFromCharIndex(fallbackCharIndex);
                     if (lineIdx >= 0 && lineIdx < _rtbChat.Lines.Length)
