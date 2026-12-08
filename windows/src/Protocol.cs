@@ -27,6 +27,13 @@ namespace LanFlashShare
             return Guid.NewGuid().ToString("N").Substring(0, 8);
         }
 
+        public static bool IsImageFile(string fileName)
+        {
+            if (string.IsNullOrEmpty(fileName)) return false;
+            string ext = Path.GetExtension(fileName).ToLowerInvariant();
+            return ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".gif" || ext == ".bmp";
+        }
+
         public static string FormatSize(long bytes)
         {
             if (bytes < 0) return "0 B";

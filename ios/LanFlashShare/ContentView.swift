@@ -131,6 +131,7 @@ struct ContentView: View {
     @State private var nickname: String = ""
     @State private var chatInput: String = ""
     @State private var copiedHint: Bool = false
+    @State private var previewItem: RemoteFileItem?
 
     private var sharedTotalBytes: Int64 {
         vm.sharedFiles.reduce(0) { $0 + $1.size }
@@ -304,6 +305,11 @@ struct ContentView: View {
                 vm.setCustomDownloadDir(url)
             }
         }
+        .sheet(item: $previewItem) { item in
+            ImagePreviewSheet(item: item) {
+                vm.startDownload(queue: [item])
+            }
+        }
     }
 
     private var localShareCard: some View {
@@ -448,6 +454,17 @@ struct ContentView: View {
                                         .foregroundColor(Color(red: 0.392, green: 0.455, blue: 0.545))
                                 }
                                 Spacer()
+                                if Protocol.isImageFile(item.name) {
+                                    Button("预览") {
+                                        previewItem = item
+                                    }
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(Color(red: 0.494, green: 0.133, blue: 0.808))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(Color(red: 0.953, green: 0.910, blue: 1.0))
+                                    .clipShape(Capsule())
+                                }
                                 Button("下载") {
                                     vm.startDownload(queue: [item])
                                 }
@@ -622,5 +639,101 @@ struct ContentView: View {
         let fmt = DateFormatter()
         fmt.dateFormat = "HH:mm:ss"
         return fmt.string(from: date)
+    }
+}
+
+private struct ImagePreviewSheet: View {
+    let item: RemoteFileItem
+    let onDownload: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var uiImage: UIImage?
+    @State private var statusMsg: String = "正在加载图片..."
+    @State private var copied: Bool = false
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 12) {
+                Text(statusMsg)
+                    .font(.system(size: 12))
+                    .foregroundColor(Color(red: 0.392, green: 0.455, blue: 0.545))
+                    .padding(.top, 8)
+
+                ZStack {
+                    Color(red: 0.059, green: 0.090, blue: 0.165)
+                    if let img = uiImage {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFit()
+                            .padding(8)
+                    } else {
+                        ProgressView()
+                            .tint(.white)
+                    }
+                }
+                .cornerRadius(12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                HStack(spacing: 12) {
+                    Button(copied ? "已复制图片" : "复制图片") {
+                        if let img = uiImage {
+                            UIPasteboard.general.image = img
+                            copied = true
+                        }
+                    }
+                    .disabled(uiImage == nil)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(uiImage == nil ? Color.gray : Color(red: 0.145, green: 0.388, blue: 0.922))
+                    .cornerRadius(12)
+
+                    Button("下载保存") {
+                        onDownload()
+                        dismiss()
+                    }
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(Color(red: 0.063, green: 0.725, blue: 0.506))
+                    .cornerRadius(12)
+                }
+            }
+            .padding(16)
+            .navigationTitle(item.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .onAppear { loadImage() }
+        }
+        .preferredColorScheme(.light)
+    }
+
+    private func loadImage() {
+        let encodedFid = item.fid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? item.fid
+        guard let url = URL(string: "http://\(item.ip):\(item.port)/file/\(encodedFid)") else {
+            statusMsg = "无效地址"
+            return
+        }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        URLSession.shared.dataTask(with: req) { data, _, err in
+            DispatchQueue.main.async {
+                if let err = err {
+                    statusMsg = "加载失败: \(err.localizedDescription)"
+                    return
+                }
+                guard let data = data, let img = UIImage(data: data) else {
+                    statusMsg = "无法解码图片"
+                    return
+                }
+                uiImage = img
+                statusMsg = "\(Int(img.size.width))×\(Int(img.size.height)) · \(Protocol.formatSize(item.size))"
+            }
+        }.resume()
     }
 }

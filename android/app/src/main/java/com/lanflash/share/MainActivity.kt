@@ -9,6 +9,8 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -20,12 +22,16 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -39,6 +45,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -72,9 +83,10 @@ class MainActivity : AppCompatActivity() {
         shareService?.removeSharedFile(fid)
         refreshSharedList()
     }
-    private val remoteAdapter = RemoteAdapter { item ->
-        startDownload(listOf(item))
-    }
+    private val remoteAdapter = RemoteAdapter(
+        onPreview = { item -> showImagePreviewDialog(item) },
+        onDownload = { item -> startDownload(listOf(item)) }
+    )
     private val chatAdapter = ChatAdapter { text ->
         copyChatText(text)
     }
@@ -438,7 +450,100 @@ class MainActivity : AppCompatActivity() {
         override fun getItemCount(): Int = items.size
     }
 
+    private fun showImagePreviewDialog(item: RemoteFileItem) {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 20, 24, 8)
+        }
+        val tvStatus = TextView(this).apply {
+            text = "正在加载 ${item.name} (${Protocol.formatSize(item.size)})..."
+            textSize = 12f
+            setTextColor(Color.parseColor("#64748B"))
+            setPadding(0, 0, 0, 12)
+        }
+        val iv = ImageView(this).apply {
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            val maxH = (resources.displayMetrics.heightPixels * 0.52).toInt()
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                maxH
+            )
+            setBackgroundColor(Color.parseColor("#0F172A"))
+        }
+        container.addView(tvStatus)
+        container.addView(iv)
+
+        var loadedBytes: ByteArray? = null
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(item.name)
+            .setView(container)
+            .setPositiveButton("复制图片") { _, _ ->
+                val bytes = loadedBytes
+                if (bytes == null) {
+                    Toast.makeText(this, "图片尚未加载完成", Toast.LENGTH_SHORT).show()
+                } else {
+                    copyImageBytesToClipboard(item.name, bytes)
+                }
+            }
+            .setNeutralButton("下载") { _, _ ->
+                startDownload(listOf(item))
+            }
+            .setNegativeButton("关闭", null)
+            .create()
+
+        dialog.show()
+        val copyBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        copyBtn.isEnabled = false
+
+        uiScope.launch {
+            try {
+                val pair = withContext(Dispatchers.IO) {
+                    val encodedFid = URLEncoder.encode(item.fid, "UTF-8")
+                    val conn = (URL("http://${item.ip}:${item.port}/file/$encodedFid").openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 8000
+                        readTimeout = 15000
+                    }
+                    conn.inputStream.use { input ->
+                        val bytes = input.readBytes()
+                        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            ?: throw IllegalStateException("无法解码图片")
+                        Pair(bytes, bmp)
+                    }
+                }
+                if (dialog.isShowing && !isDestroyed) {
+                    loadedBytes = pair.first
+                    iv.setImageBitmap(pair.second)
+                    tvStatus.text = "${pair.second.width}×${pair.second.height} · ${Protocol.formatSize(item.size)}"
+                    copyBtn.isEnabled = true
+                }
+            } catch (e: Throwable) {
+                if (dialog.isShowing && !isDestroyed) {
+                    tvStatus.text = "加载失败: ${e.message}"
+                }
+            }
+        }
+    }
+
+    private fun copyImageBytesToClipboard(fileName: String, bytes: ByteArray) {
+        try {
+            val dir = File(cacheDir, "preview")
+            if (!dir.exists()) dir.mkdirs()
+            dir.listFiles()?.forEach { it.delete() }
+            val ext = fileName.substringAfterLast('.', "jpg").lowercase()
+            val outFile = File(dir, "clip_${System.currentTimeMillis()}.$ext")
+            FileOutputStream(outFile).use { it.write(bytes) }
+            val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", outFile)
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newUri(contentResolver, "image", uri))
+            Toast.makeText(this, "已复制图片到剪贴板", Toast.LENGTH_SHORT).show()
+        } catch (e: Throwable) {
+            Toast.makeText(this, "复制失败: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private class RemoteAdapter(
+        private val onPreview: (RemoteFileItem) -> Unit,
         private val onDownload: (RemoteFileItem) -> Unit
     ) : RecyclerView.Adapter<RemoteAdapter.VH>() {
         private var items: List<RemoteFileItem> = emptyList()
@@ -451,6 +556,7 @@ class MainActivity : AppCompatActivity() {
         class VH(v: View) : RecyclerView.ViewHolder(v) {
             val tvName: TextView = v.findViewById(R.id.tvRemoteName)
             val tvMeta: TextView = v.findViewById(R.id.tvRemoteMeta)
+            val btnPreview: Button = v.findViewById(R.id.btnPreview)
             val btnDownload: Button = v.findViewById(R.id.btnDownload)
         }
 
@@ -463,6 +569,12 @@ class MainActivity : AppCompatActivity() {
             val item = items[position]
             holder.tvName.text = item.name
             holder.tvMeta.text = "${Protocol.formatSize(item.size)} · ${item.ip}:${item.port}"
+            if (Protocol.isImageFile(item.name)) {
+                holder.btnPreview.visibility = View.VISIBLE
+                holder.btnPreview.setOnClickListener { onPreview(item) }
+            } else {
+                holder.btnPreview.visibility = View.GONE
+            }
             holder.btnDownload.setOnClickListener { onDownload(item) }
         }
 

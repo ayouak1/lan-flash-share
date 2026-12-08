@@ -36,6 +36,23 @@
     </LinearLayout>
 
     <Button
+        android:id="@+id/btnPreview"
+        android:layout_width="wrap_content"
+        android:layout_height="34dp"
+        android:layout_marginEnd="6dp"
+        android:backgroundTint="#F3E8FF"
+        android:insetTop="0dp"
+        android:insetBottom="0dp"
+        android:minWidth="54dp"
+        android:minHeight="34dp"
+        android:paddingHorizontal="10dp"
+        android:text="预览"
+        android:textColor="#7E22CE"
+        android:textSize="12sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <Button
         android:id="@+id/btnDownload"
         android:layout_width="wrap_content"
         android:layout_height="34dp"

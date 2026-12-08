@@ -18,6 +18,13 @@ object Protocol {
 
     fun generateNodeId(): String = UUID.randomUUID().toString().replace("-", "").substring(0, 8)
 
+    fun isImageFile(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+            lower.endsWith(".png") || lower.endsWith(".gif") ||
+            lower.endsWith(".webp") || lower.endsWith(".bmp")
+    }
+
     fun formatSize(bytes: Long): String {
         if (bytes < 0) return "0 B"
         val units = arrayOf("B", "KB", "MB", "GB", "TB")

@@ -15,6 +15,14 @@ enum Protocol {
         String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)).lowercased()
     }
 
+    static func isImageFile(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg") ||
+            lower.hasSuffix(".png") || lower.hasSuffix(".gif") ||
+            lower.hasSuffix(".webp") || lower.hasSuffix(".bmp") ||
+            lower.hasSuffix(".heic")
+    }
+
     static func formatSize(_ bytes: Int64) -> String {
         if bytes < 0 { return "0 B" }
         let units = ["B", "KB", "MB", "GB", "TB"]

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -302,6 +303,11 @@ namespace LanFlashShare
             _btnDownloadSelected.Width = 76;
             _btnDownloadSelected.Click += delegate { StartDownloadSelectedOrAll(false); };
 
+            Button btnPreview = CreateFlatButton("预览", Color.FromArgb(243, 232, 255), Color.FromArgb(126, 34, 206));
+            btnPreview.Dock = DockStyle.Right;
+            btnPreview.Width = 52;
+            btnPreview.Click += delegate { PreviewSelectedImage(); };
+
             Button btnRefresh = CreateFlatButton("刷新", Color.FromArgb(226, 232, 240), Color.FromArgb(51, 65, 85));
             btnRefresh.Dock = DockStyle.Right;
             btnRefresh.Width = 50;
@@ -314,6 +320,8 @@ namespace LanFlashShare
             remoteHeader.Controls.Add(_btnDownloadAll);
             remoteHeader.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6 });
             remoteHeader.Controls.Add(_btnDownloadSelected);
+            remoteHeader.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6 });
+            remoteHeader.Controls.Add(btnPreview);
             remoteHeader.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6 });
             remoteHeader.Controls.Add(btnRefresh);
 
@@ -338,7 +346,38 @@ namespace LanFlashShare
             _lvRemote.Columns.Add("文件名", 260);
             _lvRemote.Columns.Add("大小", 90);
             _lvRemote.Columns.Add("来源节点 (匿名)", 200);
-            _lvRemote.DoubleClick += delegate { StartDownloadSelectedOrAll(false); };
+            _lvRemote.DoubleClick += delegate
+            {
+                RemoteFileItem sel = GetFirstSelectedRemoteItem();
+                if (sel != null && Protocol.IsImageFile(sel.Name))
+                {
+                    ShowImagePreviewDialog(sel);
+                }
+                else
+                {
+                    StartDownloadSelectedOrAll(false);
+                }
+            };
+            ContextMenuStrip remoteMenu = new ContextMenuStrip();
+            ToolStripMenuItem itemPreview = new ToolStripMenuItem("预览图片", null, delegate { PreviewSelectedImage(); });
+            ToolStripMenuItem itemCopyImg = new ToolStripMenuItem("复制图片", null, delegate { CopySelectedImage(); });
+            ToolStripMenuItem itemDownload = new ToolStripMenuItem("下载选中", null, delegate { StartDownloadSelectedOrAll(false); });
+            remoteMenu.Items.Add(itemPreview);
+            remoteMenu.Items.Add(itemCopyImg);
+            remoteMenu.Items.Add(itemDownload);
+            remoteMenu.Opening += delegate(object sender, System.ComponentModel.CancelEventArgs e)
+            {
+                RemoteFileItem sel = GetFirstSelectedRemoteItem();
+                if (sel == null)
+                {
+                    e.Cancel = true;
+                    return;
+                }
+                bool isImg = Protocol.IsImageFile(sel.Name);
+                itemPreview.Visible = isImg;
+                itemCopyImg.Visible = isImg;
+            };
+            _lvRemote.ContextMenuStrip = remoteMenu;
             remotePanel.Controls.Add(_lvRemote);
             _lvRemote.BringToFront();
 
@@ -964,6 +1003,169 @@ namespace LanFlashShare
             _rtbChat.ScrollToCaret();
 
             _lblChatStatus.Text = string.Format("共 {0} 条 · 在线节点自动同步记录", list.Count);
+        }
+
+        private RemoteFileItem GetFirstSelectedRemoteItem()
+        {
+            if (_lvRemote.SelectedItems.Count == 0) return null;
+            return _lvRemote.SelectedItems[0].Tag as RemoteFileItem;
+        }
+
+        private void PreviewSelectedImage()
+        {
+            RemoteFileItem sel = GetFirstSelectedRemoteItem();
+            if (sel == null)
+            {
+                MessageBox.Show(this, "请先在列表中选中一张图片。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (!Protocol.IsImageFile(sel.Name))
+            {
+                MessageBox.Show(this, "该文件不是常见图片格式（支持 jpg/png/gif/bmp）。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            ShowImagePreviewDialog(sel);
+        }
+
+        private async void CopySelectedImage()
+        {
+            RemoteFileItem sel = GetFirstSelectedRemoteItem();
+            if (sel == null || !Protocol.IsImageFile(sel.Name)) return;
+            _lblSpeed.Text = "正在加载图片到剪贴板: " + sel.Name;
+            try
+            {
+                using (Image img = await FetchRemoteImageAsync(sel))
+                {
+                    Clipboard.SetDataObject(new Bitmap(img), true, 10, 50);
+                    _lblSpeed.Text = "已复制图片到剪贴板: " + sel.Name;
+                }
+            }
+            catch (Exception ex)
+            {
+                _lblSpeed.Text = "复制图片失败: " + ex.Message;
+            }
+        }
+
+        private static Task<Image> FetchRemoteImageAsync(RemoteFileItem item)
+        {
+            return Task.Run(delegate
+            {
+                string url = string.Format("http://{0}:{1}/file/{2}", item.Ip, item.Port, Uri.EscapeDataString(item.Fid));
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = "GET";
+                req.Timeout = 15000;
+                req.ReadWriteTimeout = 15000;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (Stream s = resp.GetResponseStream())
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    s.CopyTo(ms, 262144);
+                    byte[] bytes = ms.ToArray();
+                    using (MemoryStream imgStream = new MemoryStream(bytes))
+                    using (Image raw = Image.FromStream(imgStream))
+                    {
+                        return (Image)new Bitmap(raw);
+                    }
+                }
+            });
+        }
+
+        private async void ShowImagePreviewDialog(RemoteFileItem item)
+        {
+            Form dlg = new Form();
+            dlg.Text = "图片预览 - " + item.Name;
+            dlg.Size = new Size(820, 620);
+            dlg.MinimumSize = new Size(480, 360);
+            dlg.StartPosition = FormStartPosition.CenterParent;
+            dlg.BackColor = Color.FromArgb(241, 245, 249);
+            if (Icon != null) dlg.Icon = Icon;
+
+            Panel topBar = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = Color.White, Padding = new Padding(12, 8, 12, 8) };
+            Label lblInfo = new Label
+            {
+                Text = string.Format("正在加载 {0} ({1})...", item.Name, Protocol.FormatSize(item.Size)),
+                AutoSize = true,
+                Dock = DockStyle.Left,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(30, 41, 59)
+            };
+            Button btnCopy = CreateFlatButton("复制图片", Color.FromArgb(37, 99, 235), Color.White);
+            btnCopy.Dock = DockStyle.Right;
+            btnCopy.Width = 96;
+            btnCopy.Enabled = false;
+
+            Button btnDl = CreateFlatButton("下载保存", Color.FromArgb(16, 185, 129), Color.White);
+            btnDl.Dock = DockStyle.Right;
+            btnDl.Width = 96;
+            btnDl.Click += delegate
+            {
+                StartDownloadSelectedOrAll(false);
+                dlg.Close();
+            };
+
+            topBar.Controls.Add(lblInfo);
+            topBar.Controls.Add(btnCopy);
+            topBar.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 8 });
+            topBar.Controls.Add(btnDl);
+
+            PictureBox pb = new PictureBox
+            {
+                Dock = DockStyle.Fill,
+                SizeMode = PictureBoxSizeMode.Zoom,
+                BackColor = Color.FromArgb(15, 23, 42)
+            };
+
+            dlg.Controls.Add(pb);
+            dlg.Controls.Add(topBar);
+
+            Image loadedImg = null;
+            btnCopy.Click += delegate
+            {
+                if (loadedImg == null) return;
+                try
+                {
+                    Clipboard.SetDataObject(new Bitmap(loadedImg), true, 10, 50);
+                    lblInfo.Text = string.Format("已复制到剪贴板！({0}×{1}, {2})", loadedImg.Width, loadedImg.Height, Protocol.FormatSize(item.Size));
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(dlg, "复制失败: " + ex.Message, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            };
+
+            dlg.FormClosed += delegate
+            {
+                if (loadedImg != null)
+                {
+                    pb.Image = null;
+                    loadedImg.Dispose();
+                    loadedImg = null;
+                }
+            };
+
+            dlg.Show(this);
+
+            try
+            {
+                loadedImg = await FetchRemoteImageAsync(item);
+                if (dlg.IsDisposed)
+                {
+                    loadedImg.Dispose();
+                    loadedImg = null;
+                    return;
+                }
+                pb.Image = loadedImg;
+                btnCopy.Enabled = true;
+                lblInfo.Text = string.Format("{0} ({1}×{2}, {3})", item.Name, loadedImg.Width, loadedImg.Height, Protocol.FormatSize(item.Size));
+            }
+            catch (Exception ex)
+            {
+                if (!dlg.IsDisposed)
+                {
+                    lblInfo.Text = "加载失败: " + ex.Message;
+                }
+            }
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
