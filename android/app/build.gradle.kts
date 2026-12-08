@@ -11,12 +11,26 @@ android {
         applicationId = "com.lanflash.share"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
+    }
+
+    signingConfigs {
+        create("shared") {
+            storeFile = file("lanflash.keystore")
+            storeType = "PKCS12"
+            storePassword = "REDACTED_OLD_PASSWORD"
+            keyAlias = "lanflash"
+            keyPassword = "REDACTED_OLD_PASSWORD"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("shared")
+        }
         release {
+            signingConfig = signingConfigs.getByName("shared")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
