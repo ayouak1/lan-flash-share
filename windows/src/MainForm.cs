@@ -34,7 +34,16 @@ namespace LanFlashShare
         private Label _lblOnlinePeers;
         private Button _btnSendChat;
 
+        private struct ChatBodySpan
+        {
+            public int TotalStart;
+            public int TotalEnd;
+            public int BodyStart;
+            public int BodyLength;
+        }
+
         private List<RemoteFileItem> _remoteItems = new List<RemoteFileItem>();
+        private readonly List<ChatBodySpan> _chatBodySpans = new List<ChatBodySpan>();
         private CancellationTokenSource _downloadCts;
         private bool _isDownloading;
 
@@ -505,7 +514,7 @@ namespace LanFlashShare
                     CopyFromRichTextBox(copyAll: false, fallbackCharIndex: -1);
                 }));
             });
-            ToolStripMenuItem itemCopyLine = new ToolStripMenuItem("复制当前行", null, delegate
+            ToolStripMenuItem itemCopyLine = new ToolStripMenuItem("复制消息内容", null, delegate
             {
                 int targetChar = lastRightClickChar;
                 BeginInvoke(new Action(delegate
@@ -587,16 +596,30 @@ namespace LanFlashShare
                 {
                     _rtbChat.SelectAll();
                 }
-                else if (_rtbChat.SelectionLength == 0 && fallbackCharIndex >= 0 && _rtbChat.Lines.Length > 0)
+                else if (_rtbChat.SelectionLength == 0 && fallbackCharIndex >= 0)
                 {
-                    int lineIdx = _rtbChat.GetLineFromCharIndex(fallbackCharIndex);
-                    if (lineIdx >= 0 && lineIdx < _rtbChat.Lines.Length)
+                    bool matched = false;
+                    for (int i = 0; i < _chatBodySpans.Count; i++)
                     {
-                        int lineStart = _rtbChat.GetFirstCharIndexFromLine(lineIdx);
-                        int lineLen = _rtbChat.Lines[lineIdx].Length;
-                        if (lineStart >= 0 && lineLen > 0)
+                        ChatBodySpan span = _chatBodySpans[i];
+                        if (fallbackCharIndex >= span.TotalStart && fallbackCharIndex <= span.TotalEnd && span.BodyLength > 0)
                         {
-                            _rtbChat.Select(lineStart, lineLen);
+                            _rtbChat.Select(span.BodyStart, span.BodyLength);
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if (!matched && _rtbChat.Lines.Length > 0)
+                    {
+                        int lineIdx = _rtbChat.GetLineFromCharIndex(fallbackCharIndex);
+                        if (lineIdx >= 0 && lineIdx < _rtbChat.Lines.Length)
+                        {
+                            int lineStart = _rtbChat.GetFirstCharIndexFromLine(lineIdx);
+                            int lineLen = _rtbChat.Lines[lineIdx].Length;
+                            if (lineStart >= 0 && lineLen > 0)
+                            {
+                                _rtbChat.Select(lineStart, lineLen);
+                            }
                         }
                     }
                 }
@@ -903,6 +926,7 @@ namespace LanFlashShare
 
             List<ChatMessage> list = messages ?? new List<ChatMessage>();
             _rtbChat.Clear();
+            _chatBodySpans.Clear();
             for (int i = 0; i < list.Count; i++)
             {
                 ChatMessage m = list[i];
@@ -910,6 +934,7 @@ namespace LanFlashShare
                 DateTime localTime = DateTimeOffset.FromUnixTimeMilliseconds(m.Ts).LocalDateTime;
                 string timeStr = localTime.ToString("HH:mm:ss");
 
+                int totalStart = _rtbChat.TextLength;
                 _rtbChat.SelectionStart = _rtbChat.TextLength;
                 _rtbChat.SelectionLength = 0;
                 _rtbChat.SelectionColor = isSelf ? Color.FromArgb(5, 150, 105) : Color.FromArgb(37, 99, 235);
@@ -919,7 +944,21 @@ namespace LanFlashShare
 
                 _rtbChat.SelectionColor = Color.FromArgb(30, 41, 59);
                 _rtbChat.SelectionFont = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
-                _rtbChat.AppendText(": " + (m.Text ?? string.Empty) + Environment.NewLine);
+                _rtbChat.AppendText(": ");
+                int bodyStart = _rtbChat.TextLength;
+                string bodyText = m.Text ?? string.Empty;
+                _rtbChat.AppendText(bodyText);
+                int bodyLength = _rtbChat.TextLength - bodyStart;
+                _rtbChat.AppendText(Environment.NewLine);
+                int totalEnd = Math.Max(totalStart, _rtbChat.TextLength - 1);
+
+                _chatBodySpans.Add(new ChatBodySpan
+                {
+                    TotalStart = totalStart,
+                    TotalEnd = totalEnd,
+                    BodyStart = bodyStart,
+                    BodyLength = bodyLength
+                });
             }
             _rtbChat.SelectionStart = _rtbChat.TextLength;
             _rtbChat.ScrollToCaret();
