@@ -25,6 +25,13 @@ namespace LanFlashShare
         private Button _btnDownloadAll;
         private Button _btnCancelDownload;
 
+        private RichTextBox _rtbChat;
+        private TextBox _txtChatInput;
+        private TextBox _txtNickname;
+        private Label _lblChatStatus;
+        private Label _lblOnlinePeers;
+        private Button _btnSendChat;
+
         private List<RemoteFileItem> _remoteItems = new List<RemoteFileItem>();
         private CancellationTokenSource _downloadCts;
         private bool _isDownloading;
@@ -39,6 +46,8 @@ namespace LanFlashShare
             _server = new HttpFileServer();
             _discovery = new UdpDiscovery(_server, true);
             _discovery.RemoteFilesUpdated += OnRemoteFilesUpdated;
+            _discovery.PeerCountUpdated += OnPeerCountUpdated;
+            _server.Chat.MessagesChanged += OnChatMessagesChanged;
 
             InitializeUi();
 
@@ -50,8 +59,8 @@ namespace LanFlashShare
         private void InitializeUi()
         {
             Text = "局域网极速快传 · 完全匿名";
-            Size = new Size(900, 650);
-            MinimumSize = new Size(740, 520);
+            Size = new Size(1120, 680);
+            MinimumSize = new Size(880, 540);
             StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Microsoft YaHei UI", 9.5f);
             BackColor = Color.FromArgb(241, 245, 249);
@@ -61,10 +70,9 @@ namespace LanFlashShare
             root.Dock = DockStyle.Fill;
             root.Padding = new Padding(14);
             root.ColumnCount = 1;
-            root.RowCount = 4;
+            root.RowCount = 3;
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48f));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 42f));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 58f));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 62f));
             Controls.Add(root);
 
@@ -116,16 +124,37 @@ namespace LanFlashShare
             };
             brandBar.Controls.Add(lblAnonBadge);
 
-            // --- Top: Local Share Panel ---
+            // --- Main Split: Left (Files) / Right (LAN Chat) ---
+            SplitContainer split = new SplitContainer
+            {
+                Dock = DockStyle.Fill,
+                Orientation = Orientation.Vertical,
+                SplitterWidth = 8,
+                SplitterDistance = 640,
+                BackColor = Color.FromArgb(241, 245, 249)
+            };
+            root.Controls.Add(split, 0, 1);
+
+            TableLayoutPanel leftLayout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 2
+            };
+            leftLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 44f));
+            leftLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 56f));
+            split.Panel1.Controls.Add(leftLayout);
+
+            // --- Top-Left: Local Share Panel ---
             Panel sharePanel = CreateCardPanel();
-            root.Controls.Add(sharePanel, 0, 1);
+            leftLayout.Controls.Add(sharePanel, 0, 0);
 
             Panel shareHeader = new Panel { Dock = DockStyle.Top, Height = 40, Padding = new Padding(4, 4, 4, 4) };
             sharePanel.Controls.Add(shareHeader);
 
             Label lblShareTitle = new Label
             {
-                Text = "本机分享（拖拽文件/文件夹到此处，局域网设备打开即可下载）",
+                Text = "本机分享（拖拽文件/文件夹到此处）",
                 AutoSize = true,
                 Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(30, 41, 59),
@@ -135,22 +164,22 @@ namespace LanFlashShare
 
             Button btnClear = CreateFlatButton("清空", Color.FromArgb(226, 232, 240), Color.FromArgb(51, 65, 85));
             btnClear.Dock = DockStyle.Right;
-            btnClear.Width = 68;
+            btnClear.Width = 60;
             btnClear.Click += delegate
             {
                 _server.ClearFiles();
                 RefreshShareList();
-                _discovery.SendBye();
+                _discovery.BroadcastNow();
             };
 
             Button btnAddFolder = CreateFlatButton("+ 文件夹", Color.FromArgb(37, 99, 235), Color.White);
             btnAddFolder.Dock = DockStyle.Right;
-            btnAddFolder.Width = 88;
+            btnAddFolder.Width = 82;
             btnAddFolder.Click += OnAddFolderClick;
 
-            Button btnAddFiles = CreateFlatButton("+ 选择文件", Color.FromArgb(16, 185, 129), Color.White);
+            Button btnAddFiles = CreateFlatButton("+ 文件", Color.FromArgb(16, 185, 129), Color.White);
             btnAddFiles.Dock = DockStyle.Right;
-            btnAddFiles.Width = 100;
+            btnAddFiles.Width = 76;
             btnAddFiles.Click += OnAddFilesClick;
 
             shareHeader.Controls.Add(btnClear);
@@ -178,25 +207,25 @@ namespace LanFlashShare
                 BorderStyle = BorderStyle.FixedSingle,
                 AllowDrop = true
             };
-            _lvShare.Columns.Add("文件名", 320);
-            _lvShare.Columns.Add("大小", 110);
-            _lvShare.Columns.Add("本地路径", 360);
+            _lvShare.Columns.Add("文件名", 220);
+            _lvShare.Columns.Add("大小", 90);
+            _lvShare.Columns.Add("本地路径", 260);
             _lvShare.DragEnter += OnShareDragEnter;
             _lvShare.DragDrop += OnShareDragDrop;
             _lvShare.KeyDown += OnShareKeyDown;
             sharePanel.Controls.Add(_lvShare);
             _lvShare.BringToFront();
 
-            // --- Middle: Remote LAN Files Panel ---
+            // --- Bottom-Left: Remote LAN Files Panel ---
             Panel remotePanel = CreateCardPanel();
-            root.Controls.Add(remotePanel, 0, 2);
+            leftLayout.Controls.Add(remotePanel, 0, 1);
 
             Panel remoteHeader = new Panel { Dock = DockStyle.Top, Height = 40, Padding = new Padding(4, 4, 4, 4) };
             remotePanel.Controls.Add(remoteHeader);
 
             Label lblRemoteTitle = new Label
             {
-                Text = "局域网可下载文件（完全匿名 · 双击或点击下载）",
+                Text = "局域网可下载文件（双击下载）",
                 AutoSize = true,
                 Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(30, 41, 59),
@@ -204,9 +233,9 @@ namespace LanFlashShare
             };
             remoteHeader.Controls.Add(lblRemoteTitle);
 
-            Button btnOpenDir = CreateFlatButton("打开下载目录", Color.FromArgb(226, 232, 240), Color.FromArgb(51, 65, 85));
+            Button btnOpenDir = CreateFlatButton("目录", Color.FromArgb(226, 232, 240), Color.FromArgb(51, 65, 85));
             btnOpenDir.Dock = DockStyle.Right;
-            btnOpenDir.Width = 108;
+            btnOpenDir.Width = 56;
             btnOpenDir.Click += delegate
             {
                 if (!Directory.Exists(_downloadDir)) Directory.CreateDirectory(_downloadDir);
@@ -215,17 +244,17 @@ namespace LanFlashShare
 
             _btnDownloadAll = CreateFlatButton("全部下载", Color.FromArgb(37, 99, 235), Color.White);
             _btnDownloadAll.Dock = DockStyle.Right;
-            _btnDownloadAll.Width = 90;
+            _btnDownloadAll.Width = 82;
             _btnDownloadAll.Click += delegate { StartDownloadSelectedOrAll(true); };
 
             _btnDownloadSelected = CreateFlatButton("下载选中", Color.FromArgb(16, 185, 129), Color.White);
             _btnDownloadSelected.Dock = DockStyle.Right;
-            _btnDownloadSelected.Width = 90;
+            _btnDownloadSelected.Width = 82;
             _btnDownloadSelected.Click += delegate { StartDownloadSelectedOrAll(false); };
 
             Button btnRefresh = CreateFlatButton("刷新", Color.FromArgb(226, 232, 240), Color.FromArgb(51, 65, 85));
             btnRefresh.Dock = DockStyle.Right;
-            btnRefresh.Width = 66;
+            btnRefresh.Width = 56;
             btnRefresh.Click += delegate { _discovery.SendDiscoverProbe(); };
 
             remoteHeader.Controls.Add(btnOpenDir);
@@ -254,17 +283,117 @@ namespace LanFlashShare
                 GridLines = true,
                 BorderStyle = BorderStyle.FixedSingle
             };
-            _lvRemote.Columns.Add("文件名", 380);
-            _lvRemote.Columns.Add("大小", 120);
-            _lvRemote.Columns.Add("来源节点 (匿名)", 260);
+            _lvRemote.Columns.Add("文件名", 260);
+            _lvRemote.Columns.Add("大小", 90);
+            _lvRemote.Columns.Add("来源节点 (匿名)", 200);
             _lvRemote.DoubleClick += delegate { StartDownloadSelectedOrAll(false); };
             remotePanel.Controls.Add(_lvRemote);
             _lvRemote.BringToFront();
 
+            // --- Right: LAN Chat Panel ---
+            Panel chatPanel = CreateCardPanel();
+            split.Panel2.Controls.Add(chatPanel);
+
+            Panel chatHeader = new Panel { Dock = DockStyle.Top, Height = 40, Padding = new Padding(4, 4, 4, 4) };
+            chatPanel.Controls.Add(chatHeader);
+
+            Label lblChatTitle = new Label
+            {
+                Text = "局域网聊天",
+                AutoSize = true,
+                Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(30, 41, 59),
+                Location = new Point(4, 9)
+            };
+            chatHeader.Controls.Add(lblChatTitle);
+
+            _lblOnlinePeers = new Label
+            {
+                Text = "在线节点: 0",
+                AutoSize = true,
+                Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(5, 150, 105),
+                BackColor = Color.FromArgb(236, 253, 245),
+                Padding = new Padding(6, 4, 6, 4),
+                Dock = DockStyle.Right
+            };
+            chatHeader.Controls.Add(_lblOnlinePeers);
+
+            Panel nickBar = new Panel { Dock = DockStyle.Top, Height = 32, Padding = new Padding(4, 2, 4, 4) };
+            chatPanel.Controls.Add(nickBar);
+
+            Label lblNick = new Label
+            {
+                Text = "昵称:",
+                AutoSize = true,
+                ForeColor = Color.FromArgb(71, 85, 105),
+                Location = new Point(4, 6)
+            };
+            nickBar.Controls.Add(lblNick);
+
+            string defaultNick = "匿名-" + (_discovery.NodeId.Length >= 4 ? _discovery.NodeId.Substring(0, 4) : _discovery.NodeId);
+            _txtNickname = new TextBox
+            {
+                Text = defaultNick,
+                BorderStyle = BorderStyle.FixedSingle,
+                Location = new Point(48, 3),
+                Width = 160
+            };
+            nickBar.Controls.Add(_txtNickname);
+
+            Panel chatInputBar = new Panel { Dock = DockStyle.Bottom, Height = 36, Padding = new Padding(0, 6, 0, 0) };
+            chatPanel.Controls.Add(chatInputBar);
+
+            _btnSendChat = CreateFlatButton("发送", Color.FromArgb(37, 99, 235), Color.White);
+            _btnSendChat.Dock = DockStyle.Right;
+            _btnSendChat.Width = 72;
+            _btnSendChat.Click += delegate { SendChatFromUi(); };
+            chatInputBar.Controls.Add(_btnSendChat);
+
+            _txtChatInput = new TextBox
+            {
+                Dock = DockStyle.Fill,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+            _txtChatInput.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter && !e.Shift)
+                {
+                    e.SuppressKeyPress = true;
+                    SendChatFromUi();
+                }
+            };
+            chatInputBar.Controls.Add(_txtChatInput);
+            _txtChatInput.BringToFront();
+
+            _lblChatStatus = new Label
+            {
+                Dock = DockStyle.Bottom,
+                Height = 20,
+                Text = "共 0 条消息 · 只要任意一人在线，历史记录自动同步",
+                Font = new Font("Microsoft YaHei UI", 8f),
+                ForeColor = Color.FromArgb(100, 116, 139),
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            chatPanel.Controls.Add(_lblChatStatus);
+
+            _rtbChat = new RichTextBox
+            {
+                Dock = DockStyle.Fill,
+                ReadOnly = true,
+                BorderStyle = BorderStyle.FixedSingle,
+                BackColor = Color.FromArgb(248, 250, 252),
+                Font = new Font("Microsoft YaHei UI", 9.5f),
+                WordWrap = true,
+                DetectUrls = true
+            };
+            chatPanel.Controls.Add(_rtbChat);
+            _rtbChat.BringToFront();
+
             // --- Bottom: Speed & Progress Bar ---
             Panel bottomPanel = CreateCardPanel();
             bottomPanel.Padding = new Padding(10, 8, 10, 8);
-            root.Controls.Add(bottomPanel, 0, 3);
+            root.Controls.Add(bottomPanel, 0, 2);
 
             _btnCancelDownload = CreateFlatButton("取消", Color.FromArgb(239, 68, 68), Color.White);
             _btnCancelDownload.Dock = DockStyle.Right;
@@ -385,11 +514,7 @@ namespace LanFlashShare
                     if (!string.IsNullOrEmpty(fid)) _server.RemoveByFid(fid);
                 }
                 RefreshShareList();
-                int count;
-                long total;
-                _server.GetStats(out count, out total);
-                if (count == 0) _discovery.SendBye();
-                else _discovery.BroadcastNow();
+                _discovery.BroadcastNow();
             }
         }
 
@@ -541,6 +666,70 @@ namespace LanFlashShare
                     _downloadCts = null;
                 }
             }
+        }
+
+        private async void SendChatFromUi()
+        {
+            string text = _txtChatInput.Text;
+            if (string.IsNullOrWhiteSpace(text)) return;
+            _txtChatInput.Clear();
+            string nick = _txtNickname.Text;
+            try
+            {
+                await _discovery.SendChatMessageAsync(nick, text);
+            }
+            catch
+            {
+                // Ignore transient send error; anti-entropy syncs if needed
+            }
+        }
+
+        private void OnPeerCountUpdated(int count)
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action<int>(OnPeerCountUpdated), count); }
+                catch { }
+                return;
+            }
+            _lblOnlinePeers.Text = string.Format("在线节点: {0}", count);
+        }
+
+        private void OnChatMessagesChanged(List<ChatMessage> messages)
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action<List<ChatMessage>>(OnChatMessagesChanged), messages); }
+                catch { }
+                return;
+            }
+
+            List<ChatMessage> list = messages ?? new List<ChatMessage>();
+            _rtbChat.Clear();
+            for (int i = 0; i < list.Count; i++)
+            {
+                ChatMessage m = list[i];
+                bool isSelf = m.SenderId == _discovery.NodeId;
+                DateTime localTime = DateTimeOffset.FromUnixTimeMilliseconds(m.Ts).LocalDateTime;
+                string timeStr = localTime.ToString("HH:mm:ss");
+
+                _rtbChat.SelectionStart = _rtbChat.TextLength;
+                _rtbChat.SelectionLength = 0;
+                _rtbChat.SelectionColor = isSelf ? Color.FromArgb(5, 150, 105) : Color.FromArgb(37, 99, 235);
+                _rtbChat.SelectionFont = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold);
+                _rtbChat.AppendText(string.Format("[{0}] {1}", timeStr, m.SenderName ?? "匿名"));
+                if (isSelf) _rtbChat.AppendText(" (我)");
+
+                _rtbChat.SelectionColor = Color.FromArgb(30, 41, 59);
+                _rtbChat.SelectionFont = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
+                _rtbChat.AppendText(": " + (m.Text ?? string.Empty) + Environment.NewLine);
+            }
+            _rtbChat.SelectionStart = _rtbChat.TextLength;
+            _rtbChat.ScrollToCaret();
+
+            _lblChatStatus.Text = string.Format("共 {0} 条消息 · 只要任意一人在线，历史记录自动同步", list.Count);
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)

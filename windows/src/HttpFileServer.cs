@@ -14,6 +14,7 @@ namespace LanFlashShare
         private readonly object _lock = new object();
         private readonly Dictionary<string, SharedFileEntry> _files = new Dictionary<string, SharedFileEntry>();
         private readonly List<SharedFileEntry> _fileList = new List<SharedFileEntry>();
+        private readonly ChatStore _chat = new ChatStore();
         private int _nextFid = 1;
 
         private TcpListener _listener;
@@ -23,6 +24,11 @@ namespace LanFlashShare
         public int Port
         {
             get { return _port; }
+        }
+
+        public ChatStore Chat
+        {
+            get { return _chat; }
         }
 
         public void Start(int preferredPort = Protocol.DefaultHttpPort)
@@ -195,9 +201,27 @@ namespace LanFlashShare
                 using (client)
                 using (NetworkStream netStream = client.GetStream())
                 {
-                    string requestHeader = await ReadHttpHeaderAsync(netStream, ct).ConfigureAwait(false);
-                    if (string.IsNullOrEmpty(requestHeader)) return;
+                    byte[] initialBuf = new byte[8192];
+                    int initialTotal = 0;
+                    int headerEnd = -1;
+                    while (initialTotal < initialBuf.Length)
+                    {
+                        int n = await netStream.ReadAsync(initialBuf, initialTotal, initialBuf.Length - initialTotal, ct).ConfigureAwait(false);
+                        if (n <= 0) break;
+                        initialTotal += n;
+                        for (int i = Math.Max(0, initialTotal - n - 3); i <= initialTotal - 4; i++)
+                        {
+                            if (initialBuf[i] == '\r' && initialBuf[i + 1] == '\n' && initialBuf[i + 2] == '\r' && initialBuf[i + 3] == '\n')
+                            {
+                                headerEnd = i;
+                                break;
+                            }
+                        }
+                        if (headerEnd >= 0) break;
+                    }
+                    if (headerEnd < 0) return;
 
+                    string requestHeader = Encoding.ASCII.GetString(initialBuf, 0, headerEnd);
                     string[] lines = requestHeader.Split(new[] { "\r\n" }, StringSplitOptions.None);
                     if (lines.Length == 0) return;
 
@@ -210,18 +234,41 @@ namespace LanFlashShare
                     if (qIdx >= 0) path = path.Substring(0, qIdx);
 
                     string rangeHeader = null;
+                    int contentLength = 0;
                     for (int i = 1; i < lines.Length; i++)
                     {
                         if (lines[i].StartsWith("Range:", StringComparison.OrdinalIgnoreCase))
                         {
                             rangeHeader = lines[i].Substring(6).Trim();
-                            break;
+                        }
+                        else if (lines[i].StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            int.TryParse(lines[i].Substring(15).Trim(), out contentLength);
                         }
                     }
 
                     if (path == "/manifest" && (method == "GET" || method == "HEAD"))
                     {
                         await SendManifestAsync(netStream, method == "HEAD").ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (path == "/chat" && (method == "GET" || method == "HEAD"))
+                    {
+                        await SendChatAsync(netStream, method == "HEAD").ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (path == "/chat" && method == "POST")
+                    {
+                        byte[] bodyBytes = await ReadBodyAsync(netStream, initialBuf, headerEnd + 4, initialTotal, contentLength, ct).ConfigureAwait(false);
+                        string bodyText = Encoding.UTF8.GetString(bodyBytes);
+                        ChatSyncPayload payload = Protocol.FromJson<ChatSyncPayload>(bodyText);
+                        if (payload != null && payload.Messages != null)
+                        {
+                            _chat.MergeMessages(payload.Messages);
+                        }
+                        await SendSimpleResponseAsync(netStream, "200 OK", "application/json", "{\"ok\":true}").ConfigureAwait(false);
                         return;
                     }
 
@@ -241,25 +288,62 @@ namespace LanFlashShare
             }
         }
 
-        private static async Task<string> ReadHttpHeaderAsync(NetworkStream stream, CancellationToken ct)
+        private static async Task<byte[]> ReadBodyAsync(
+            NetworkStream stream,
+            byte[] initialBuf,
+            int bodyStart,
+            int initialTotal,
+            int contentLength,
+            CancellationToken ct)
         {
-            byte[] buf = new byte[8192];
-            int total = 0;
-            while (total < buf.Length)
+            if (contentLength <= 0 || contentLength > 16 * 1024 * 1024)
             {
-                int n = await stream.ReadAsync(buf, total, buf.Length - total, ct).ConfigureAwait(false);
-                if (n <= 0) break;
-                total += n;
-
-                for (int i = Math.Max(0, total - n - 3); i <= total - 4; i++)
-                {
-                    if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n')
-                    {
-                        return Encoding.ASCII.GetString(buf, 0, i);
-                    }
-                }
+                return new byte[0];
             }
-            return null;
+            byte[] body = new byte[contentLength];
+            int already = Math.Min(contentLength, Math.Max(0, initialTotal - bodyStart));
+            if (already > 0)
+            {
+                Buffer.BlockCopy(initialBuf, bodyStart, body, 0, already);
+            }
+            int offset = already;
+            while (offset < contentLength)
+            {
+                int n = await stream.ReadAsync(body, offset, contentLength - offset, ct).ConfigureAwait(false);
+                if (n <= 0) break;
+                offset += n;
+            }
+            if (offset < contentLength)
+            {
+                byte[] trimmed = new byte[offset];
+                Buffer.BlockCopy(body, 0, trimmed, 0, offset);
+                return trimmed;
+            }
+            return body;
+        }
+
+        private async Task SendChatAsync(NetworkStream stream, bool headOnly)
+        {
+            ChatSyncPayload resp = new ChatSyncPayload
+            {
+                Messages = _chat.GetSnapshot()
+            };
+            string json = Protocol.ToJson(resp);
+            byte[] body = Encoding.UTF8.GetBytes(json);
+
+            StringBuilder sb = new StringBuilder();
+            sb.Append("HTTP/1.1 200 OK\r\n");
+            sb.Append("Content-Type: application/json; charset=utf-8\r\n");
+            sb.AppendFormat("Content-Length: {0}\r\n", body.Length);
+            sb.Append("Connection: close\r\n\r\n");
+            byte[] headerBytes = Encoding.ASCII.GetBytes(sb.ToString());
+
+            await stream.WriteAsync(headerBytes, 0, headerBytes.Length).ConfigureAwait(false);
+            if (!headOnly && body.Length > 0)
+            {
+                await stream.WriteAsync(body, 0, body.Length).ConfigureAwait(false);
+            }
+            await stream.FlushAsync().ConfigureAwait(false);
         }
 
         private async Task SendManifestAsync(NetworkStream stream, bool headOnly)

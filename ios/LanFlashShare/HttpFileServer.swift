@@ -5,6 +5,7 @@ final class HttpFileServer {
     private let lock = NSLock()
     private var entries: [String: SharedFileEntry] = [:]
     private var orderedIds: [String] = []
+    let chat = ChatStore()
     private var listenFd: Int32 = -1
     private var running = false
     private(set) var port: Int = Int(Protocol.defaultHttpPort)
@@ -153,7 +154,7 @@ final class HttpFileServer {
 
     private func handleClient(fd: Int32) {
         defer { Darwin.close(fd) }
-        guard let requestText = readHttpHeader(fd: fd) else { return }
+        guard let (requestText, leftover) = readHttpHeaderAndLeftover(fd: fd) else { return }
         let lines = requestText.components(separatedBy: "\r\n")
         guard let requestLine = lines.first else { return }
         let parts = requestLine.split(separator: " ")
@@ -163,13 +164,45 @@ final class HttpFileServer {
         let rawPath = String(parts[1])
         let path = rawPath.split(separator: "?").first.map(String.init) ?? rawPath
 
-        if method == "GET" && path == "/manifest" {
+        var contentLength = 0
+        for line in lines.dropFirst() {
+            if line.lowercased().hasPrefix("content-length:") {
+                contentLength = Int(line.dropFirst(15).trimmingCharacters(in: .whitespaces)) ?? 0
+            }
+        }
+
+        if (method == "GET" || method == "HEAD") && path == "/manifest" {
             let list = getSnapshot().map { SharedFileDto(fid: $0.fid, name: $0.name, size: $0.size) }
             let resp = ManifestResponse(files: list)
             let jsonData = (try? JSONEncoder().encode(resp)) ?? Data("{\"files\":[]}".utf8)
             let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: \(jsonData.count)\r\nConnection: close\r\n\r\n"
             sendAll(fd: fd, data: Data(header.utf8))
-            sendAll(fd: fd, data: jsonData)
+            if method == "GET" {
+                sendAll(fd: fd, data: jsonData)
+            }
+            return
+        }
+
+        if (method == "GET" || method == "HEAD") && path == "/chat" {
+            let resp = ChatSyncPayload(messages: chat.getSnapshot())
+            let jsonData = (try? JSONEncoder().encode(resp)) ?? Data("{\"messages\":[]}".utf8)
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: \(jsonData.count)\r\nConnection: close\r\n\r\n"
+            sendAll(fd: fd, data: Data(header.utf8))
+            if method == "GET" {
+                sendAll(fd: fd, data: jsonData)
+            }
+            return
+        }
+
+        if method == "POST" && path == "/chat" {
+            let bodyData = readBody(fd: fd, leftover: leftover, contentLength: contentLength)
+            if let payload = try? JSONDecoder().decode(ChatSyncPayload.self, from: bodyData) {
+                chat.mergeMessages(payload.messages)
+            }
+            let okData = Data("{\"ok\":true}".utf8)
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: \(okData.count)\r\nConnection: close\r\n\r\n"
+            sendAll(fd: fd, data: Data(header.utf8))
+            sendAll(fd: fd, data: okData)
             return
         }
 
@@ -252,7 +285,7 @@ final class HttpFileServer {
         sendSimple(fd: fd, status: "404 Not Found", body: "Not Found")
     }
 
-    private func readHttpHeader(fd: Int32) -> String? {
+    private func readHttpHeaderAndLeftover(fd: Int32) -> (String, Data)? {
         var buffer = Data()
         var temp = [UInt8](repeating: 0, count: 4096)
         let marker = Data("\r\n\r\n".utf8)
@@ -261,10 +294,30 @@ final class HttpFileServer {
             if n <= 0 { break }
             buffer.append(temp, count: n)
             if let range = buffer.range(of: marker) {
-                return String(data: buffer.subdata(in: 0..<range.lowerBound), encoding: .utf8)
+                let headerStr = String(data: buffer.subdata(in: 0..<range.lowerBound), encoding: .utf8) ?? ""
+                let leftover = buffer.subdata(in: range.upperBound..<buffer.count)
+                return (headerStr, leftover)
             }
         }
         return nil
+    }
+
+    private func readBody(fd: Int32, leftover: Data, contentLength: Int) -> Data {
+        if contentLength <= 0 || contentLength > 16 * 1024 * 1024 { return Data() }
+        var body = Data()
+        if leftover.count > 0 {
+            let take = min(contentLength, leftover.count)
+            body.append(leftover.prefix(take))
+        }
+        var temp = [UInt8](repeating: 0, count: 4096)
+        while body.count < contentLength {
+            let remaining = contentLength - body.count
+            let toRead = min(temp.count, remaining)
+            let n = Darwin.recv(fd, &temp, toRead, 0)
+            if n <= 0 { break }
+            body.append(temp, count: n)
+        }
+        return body
     }
 
     private func sendSimple(fd: Int32, status: String, body: String) {

@@ -22,6 +22,7 @@ class ShareService : Service() {
         private set
 
     private var listener: ((List<RemoteFileItem>) -> Unit)? = null
+    private var peerCountListener: ((Int) -> Unit)? = null
     private var lastRemoteItems: List<RemoteFileItem> = emptyList()
 
     override fun onCreate() {
@@ -32,10 +33,17 @@ class ShareService : Service() {
         server = HttpFileServer(applicationContext)
         server.start(Protocol.DEFAULT_HTTP_PORT)
 
-        discovery = UdpDiscovery(applicationContext, server) { items ->
-            lastRemoteItems = items
-            listener?.invoke(items)
-        }
+        discovery = UdpDiscovery(
+            applicationContext,
+            server,
+            onRemoteFilesUpdated = { items ->
+                lastRemoteItems = items
+                listener?.invoke(items)
+            },
+            onPeerCountUpdated = { count ->
+                peerCountListener?.invoke(count)
+            }
+        )
         discovery.start()
     }
 
@@ -52,6 +60,19 @@ class ShareService : Service() {
         cb?.invoke(lastRemoteItems)
     }
 
+    fun setPeerCountListener(cb: ((Int) -> Unit)?) {
+        peerCountListener = cb
+        cb?.invoke(discovery.getOnlinePeerCount())
+    }
+
+    fun setChatListener(cb: ((List<ChatMessage>) -> Unit)?) {
+        server.chat.setOnChangedListener(cb)
+    }
+
+    fun sendChatMessage(senderName: String, text: String) {
+        discovery.sendChatMessage(senderName, text)
+    }
+
     fun addSharedUris(uris: List<Uri>) {
         server.addUris(uris)
         discovery.broadcastNow()
@@ -59,13 +80,12 @@ class ShareService : Service() {
 
     fun removeSharedFile(fid: String) {
         server.removeByFid(fid)
-        val (count, _) = server.getStats()
-        if (count == 0) discovery.sendBye() else discovery.broadcastNow()
+        discovery.broadcastNow()
     }
 
     fun clearSharedFiles() {
         server.clear()
-        discovery.sendBye()
+        discovery.broadcastNow()
     }
 
     private fun createNotificationChannel() {

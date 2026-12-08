@@ -9,6 +9,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -18,7 +19,8 @@ import java.net.InetSocketAddress
 class UdpDiscovery(
     private val context: Context,
     private val server: HttpFileServer,
-    private val onRemoteFilesUpdated: (List<RemoteFileItem>) -> Unit
+    private val onRemoteFilesUpdated: (List<RemoteFileItem>) -> Unit,
+    private val onPeerCountUpdated: ((Int) -> Unit)? = null
 ) {
     private data class PeerState(
         val nodeId: String,
@@ -29,6 +31,8 @@ class UdpDiscovery(
         var lastSeenMs: Long,
         var generation: Long = 1L,
         var manifestLoaded: Boolean = false,
+        var chatHash: String = "",
+        var lastFetchedChatHash: String = "",
         var files: List<RemoteFileItem> = emptyList()
     )
 
@@ -95,17 +99,22 @@ class UdpDiscovery(
         scope?.launch { broadcastJson(obj.toString()) }
     }
 
-    fun broadcastNow() {
+    private fun buildBeaconJson(): String {
         val (count, totalSize) = server.getStats()
-        if (count <= 0) return
-        val obj = JSONObject().apply {
+        return JSONObject().apply {
             put("v", 1)
             put("id", nodeId)
             put("port", server.port)
             put("count", count)
             put("totalSize", totalSize)
-        }
-        scope?.launch { broadcastJson(obj.toString()) }
+            put("chatCount", server.chat.count)
+            put("chatHash", server.chat.chatHash)
+        }.toString()
+    }
+
+    fun broadcastNow() {
+        if (socket == null) return
+        scope?.launch { broadcastJson(buildBeaconJson()) }
     }
 
     fun sendBye() {
@@ -125,6 +134,40 @@ class UdpDiscovery(
             }
         }.start()
     }
+
+    fun sendChatMessage(senderName: String, text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        val msg = server.chat.createLocalMessage(nodeId, senderName, trimmed)
+        server.chat.mergeMessages(listOf(msg))
+        broadcastNow()
+
+        val targets = synchronized(lock) {
+            peers.values.filter { it.port > 0 }.map { Pair(it.ip, it.port) }
+        }
+        if (targets.isEmpty()) return
+
+        val msgObj = JSONObject().apply {
+            put("id", msg.id)
+            put("senderId", msg.senderId)
+            put("senderName", msg.senderName)
+            put("text", msg.text)
+            put("ts", msg.ts)
+        }
+        val arr = JSONArray().apply { put(msgObj) }
+        val json = JSONObject().apply { put("messages", arr) }.toString()
+
+        for ((ip, port) in targets) {
+            scope?.launch {
+                try {
+                    MultiDownloader.httpPostJson(ip, port, "/chat", json, 2500)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    fun getOnlinePeerCount(): Int = synchronized(lock) { peers.size }
 
     private fun broadcastJson(json: String) {
         val ds = socket ?: return
@@ -158,45 +201,82 @@ class UdpDiscovery(
                 if (id.isEmpty() || id == nodeId) continue
 
                 if (obj.optBoolean("discover", false)) {
-                    val (count, totalSize) = server.getStats()
-                    if (count > 0) {
-                        val reply = JSONObject().apply {
-                            put("v", 1)
-                            put("id", nodeId)
-                            put("port", server.port)
-                            put("count", count)
-                            put("totalSize", totalSize)
-                        }
-                        sendJsonTo(reply.toString(), pkt.address, pkt.port)
-                    }
+                    sendJsonTo(buildBeaconJson(), pkt.address, pkt.port)
                     continue
                 }
 
                 val bye = obj.optBoolean("bye", false)
-                val count = obj.optInt("count", 0)
-                if (bye || count <= 0) {
-                    val removed = synchronized(lock) { peers.remove(id) != null }
-                    if (removed) notifyChanged()
+                if (bye) {
+                    var removed = false
+                    var peerCount = 0
+                    synchronized(lock) {
+                        removed = peers.remove(id) != null
+                        peerCount = peers.size
+                    }
+                    if (removed) {
+                        notifyChanged()
+                        onPeerCountUpdated?.invoke(peerCount)
+                    }
                     continue
                 }
 
+                val port = obj.optInt("port", 0)
+                if (port <= 0) continue
+
                 val senderIp = pkt.address.hostAddress ?: continue
-                val port = obj.optInt("port", Protocol.DEFAULT_HTTP_PORT)
+                val count = obj.optInt("count", 0)
                 val totalSize = obj.optLong("totalSize", 0L)
+                val peerChatHash = obj.optString("chatHash", "")
                 val now = System.currentTimeMillis()
-                var needFetch = false
+                var needFetchFiles = false
+                var filesCleared = false
+                var needFetchChat = false
+                var peerCountChanged = false
+                var currentPeerCount = 0
                 var fetchGen = 0L
 
                 synchronized(lock) {
                     val existing = peers[id]
                     if (existing == null) {
-                        val st = PeerState(id, senderIp, port, count, totalSize, now, generation = 1L, manifestLoaded = false)
+                        val st = PeerState(
+                            nodeId = id,
+                            ip = senderIp,
+                            port = port,
+                            count = count,
+                            totalSize = totalSize,
+                            lastSeenMs = now,
+                            generation = 1L,
+                            manifestLoaded = count <= 0,
+                            chatHash = peerChatHash
+                        )
                         peers[id] = st
-                        needFetch = true
-                        fetchGen = st.generation
+                        peerCountChanged = true
+                        currentPeerCount = peers.size
+                        if (count > 0) {
+                            needFetchFiles = true
+                            fetchGen = st.generation
+                        }
+                        if (peerChatHash.isNotEmpty() &&
+                            peerChatHash != server.chat.chatHash &&
+                            peerChatHash != st.lastFetchedChatHash
+                        ) {
+                            st.lastFetchedChatHash = peerChatHash
+                            needFetchChat = true
+                        }
                     } else {
                         existing.lastSeenMs = now
-                        if (!existing.manifestLoaded || existing.ip != senderIp || existing.port != port ||
+                        existing.chatHash = peerChatHash
+                        if (count <= 0) {
+                            if (existing.files.isNotEmpty()) {
+                                existing.files = emptyList()
+                                filesCleared = true
+                            }
+                            existing.ip = senderIp
+                            existing.port = port
+                            existing.count = 0
+                            existing.totalSize = 0L
+                            existing.manifestLoaded = true
+                        } else if (!existing.manifestLoaded || existing.ip != senderIp || existing.port != port ||
                             existing.count != count || existing.totalSize != totalSize
                         ) {
                             existing.ip = senderIp
@@ -205,15 +285,27 @@ class UdpDiscovery(
                             existing.totalSize = totalSize
                             existing.generation++
                             existing.manifestLoaded = false
-                            needFetch = true
+                            needFetchFiles = true
                             fetchGen = existing.generation
+                        }
+                        if (peerChatHash.isNotEmpty() &&
+                            peerChatHash != server.chat.chatHash &&
+                            peerChatHash != existing.lastFetchedChatHash
+                        ) {
+                            existing.lastFetchedChatHash = peerChatHash
+                            needFetchChat = true
                         }
                     }
                 }
 
-                if (needFetch) {
+                if (peerCountChanged) onPeerCountUpdated?.invoke(currentPeerCount)
+                if (filesCleared) notifyChanged()
+                if (needFetchFiles) {
                     val gen = fetchGen
                     scope?.launch { fetchManifest(id, senderIp, port, gen) }
+                }
+                if (needFetchChat) {
+                    scope?.launch { fetchChat(id, senderIp, port, peerChatHash) }
                 }
             } catch (_: Throwable) {
                 if (ds.isClosed) break
@@ -227,6 +319,7 @@ class UdpDiscovery(
             broadcastNow()
             val cutoff = System.currentTimeMillis() - Protocol.PEER_TIMEOUT_MS
             var changed = false
+            var peerCount = 0
             synchronized(lock) {
                 val it = peers.entries.iterator()
                 while (it.hasNext()) {
@@ -235,8 +328,12 @@ class UdpDiscovery(
                         changed = true
                     }
                 }
+                peerCount = peers.size
             }
-            if (changed) notifyChanged()
+            if (changed) {
+                notifyChanged()
+                onPeerCountUpdated?.invoke(peerCount)
+            }
             delay(Protocol.BEACON_INTERVAL_MS)
         }
     }
@@ -271,6 +368,40 @@ class UdpDiscovery(
             }
             if (updated) notifyChanged()
         } catch (_: Throwable) {
+        }
+    }
+
+    private fun fetchChat(peerId: String, ip: String, port: Int, expectedHash: String) {
+        try {
+            val jsonStr = MultiDownloader.httpGetString(ip, port, "/chat") ?: return
+            val root = JSONObject(jsonStr)
+            val arr = root.optJSONArray("messages") ?: return
+            val list = ArrayList<ChatMessage>(arr.length())
+            for (i in 0 until arr.length()) {
+                val m = arr.optJSONObject(i) ?: continue
+                val id = m.optString("id", "")
+                if (id.isNotEmpty()) {
+                    list.add(
+                        ChatMessage(
+                            id = id,
+                            senderId = m.optString("senderId", ""),
+                            senderName = m.optString("senderName", "匿名"),
+                            text = m.optString("text", ""),
+                            ts = m.optLong("ts", 0L)
+                        )
+                    )
+                }
+            }
+            if (list.isNotEmpty()) {
+                server.chat.mergeMessages(list)
+            }
+        } catch (_: Throwable) {
+            synchronized(lock) {
+                val st = peers[peerId]
+                if (st != null && st.lastFetchedChatHash == expectedHash) {
+                    st.lastFetchedChatHash = ""
+                }
+            }
         }
     }
 

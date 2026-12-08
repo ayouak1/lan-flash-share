@@ -227,6 +227,63 @@ class ProtocolTests
                         Assert(removed.Wait(3000), "UDP bye did not clear peer within 3s");
                     }
                 }
+
+                // 9. ChatStore + HTTP /chat + P2P history relay test
+                ChatStore store = new ChatStore();
+                ChatMessage m1 = new ChatMessage { Id = "n1-100-1", SenderId = "n1", SenderName = "A", Text = "你好", Ts = 100 };
+                ChatMessage m2 = new ChatMessage { Id = "n2-200-1", SenderId = "n2", SenderName = "B", Text = "世界", Ts = 200 };
+                Assert(store.MergeMessages(new[] { m2, m1 }), "MergeMessages should add 2");
+                Assert(!store.MergeMessages(new[] { m1 }), "Duplicate message should be ignored");
+                List<ChatMessage> snap = store.GetSnapshot();
+                Assert(snap.Count == 2 && snap[0].Id == "n1-100-1" && snap[1].Id == "n2-200-1", "Chat messages sorted by Ts");
+                Assert(!string.IsNullOrEmpty(store.ChatHash) && store.ChatHash.Length == 16, "ChatHash is 16-char hex");
+
+                // HTTP POST /chat and GET /chat
+                ChatSyncPayload postPayload = new ChatSyncPayload { Messages = new List<ChatMessage> { m1, m2 } };
+                await MultiDownloader.HttpPostJsonAsync("127.0.0.1", server.Port, "/chat", Protocol.ToJson(postPayload));
+                string chatJson = await MultiDownloader.HttpGetStringAsync("127.0.0.1", server.Port, "/chat");
+                ChatSyncPayload gotChat = Protocol.FromJson<ChatSyncPayload>(chatJson);
+                Assert(gotChat != null && gotChat.Messages != null && gotChat.Messages.Count == 2, "GET /chat returns 2 messages");
+
+                // P2P relay: Peer A has 2 msgs -> Peer B joins empty and syncs -> Peer A exits -> Peer C joins empty and syncs from B
+                using (HttpFileServer serverB = new HttpFileServer())
+                {
+                    serverB.Start(0);
+                    using (UdpDiscovery peerA = new UdpDiscovery(server, true))
+                    using (UdpDiscovery peerB = new UdpDiscovery(serverB, true))
+                    {
+                        ManualResetEventSlim bSynced = new ManualResetEventSlim(false);
+                        serverB.Chat.MessagesChanged += delegate(List<ChatMessage> msgs)
+                        {
+                            if (msgs.Count >= 2) bSynced.Set();
+                        };
+                        peerA.Start();
+                        peerB.Start();
+                        peerA.BroadcastNow();
+                        Assert(bSynced.Wait(5000), "Peer B did not sync chat history from Peer A within 5s");
+                        Assert(serverB.Chat.ChatHash == server.Chat.ChatHash, "Peer B ChatHash matches Peer A");
+                    }
+
+                    // Peer A is now closed; Peer B stays online and shares history with newly joined Peer C
+                    using (HttpFileServer serverC = new HttpFileServer())
+                    {
+                        serverC.Start(0);
+                        using (UdpDiscovery peerB = new UdpDiscovery(serverB, true))
+                        using (UdpDiscovery peerC = new UdpDiscovery(serverC, true))
+                        {
+                            ManualResetEventSlim cSynced = new ManualResetEventSlim(false);
+                            serverC.Chat.MessagesChanged += delegate(List<ChatMessage> msgs)
+                            {
+                                if (msgs.Count >= 2) cSynced.Set();
+                            };
+                            peerB.Start();
+                            peerC.Start();
+                            peerB.BroadcastNow();
+                            Assert(cSynced.Wait(5000), "Peer C did not sync chat history from surviving Peer B within 5s");
+                            Assert(serverC.Chat.Count == 2 && serverC.Chat.ChatHash == serverB.Chat.ChatHash, "Peer C history matches Peer B");
+                        }
+                    }
+                }
             }
         }
         finally

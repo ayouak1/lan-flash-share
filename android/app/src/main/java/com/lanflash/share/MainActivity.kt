@@ -6,13 +6,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
+import android.widget.EditText
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
@@ -32,6 +36,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
@@ -46,6 +53,18 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rvShared: RecyclerView
     private lateinit var rvRemote: RecyclerView
 
+    private lateinit var btnTabFiles: Button
+    private lateinit var btnTabChat: Button
+    private lateinit var layoutFiles: View
+    private lateinit var layoutChat: View
+    private lateinit var tvOnlinePeers: TextView
+    private lateinit var tvChatStatus: TextView
+    private lateinit var tvChatEmpty: TextView
+    private lateinit var etNickname: EditText
+    private lateinit var etChatInput: EditText
+    private lateinit var btnSendChat: Button
+    private lateinit var rvChat: RecyclerView
+
     private val sharedAdapter = SharedAdapter { fid ->
         shareService?.removeSharedFile(fid)
         refreshSharedList()
@@ -53,6 +72,7 @@ class MainActivity : AppCompatActivity() {
     private val remoteAdapter = RemoteAdapter { item ->
         startDownload(listOf(item))
     }
+    private val chatAdapter = ChatAdapter()
 
     private var shareService: ShareService? = null
     private var bound = false
@@ -88,6 +108,11 @@ class MainActivity : AppCompatActivity() {
             val svc = binder.getService()
             shareService = svc
             bound = true
+            val nid = svc.discovery.nodeId
+            chatAdapter.selfNodeId = nid
+            if (etNickname.text.isNullOrBlank()) {
+                etNickname.setText("匿名-" + if (nid.length >= 4) nid.substring(0, 4) else nid)
+            }
             svc.setRemoteListener { items ->
                 runOnUiThread {
                     currentRemoteItems = items
@@ -98,6 +123,22 @@ class MainActivity : AppCompatActivity() {
                         "暂未发现局域网分享文件 (确保在同一 Wi-Fi)"
                     } else {
                         "发现 ${items.size} 个可下载文件 (共 ${Protocol.formatSize(total)})"
+                    }
+                }
+            }
+            svc.setPeerCountListener { count ->
+                runOnUiThread {
+                    tvOnlinePeers.text = "在线节点: $count"
+                }
+            }
+            svc.setChatListener { msgs ->
+                runOnUiThread {
+                    chatAdapter.submit(msgs)
+                    tvChatEmpty.visibility = if (msgs.isEmpty()) View.VISIBLE else View.GONE
+                    tvChatStatus.text = "共 ${msgs.size} 条消息 · 只要任意一人在线，历史记录自动同步"
+                    btnTabChat.text = "局域网聊天 (${msgs.size})"
+                    if (msgs.isNotEmpty()) {
+                        rvChat.scrollToPosition(msgs.size - 1)
                     }
                 }
             }
@@ -139,6 +180,31 @@ class MainActivity : AppCompatActivity() {
         rvShared = findViewById(R.id.rvShared)
         rvRemote = findViewById(R.id.rvRemote)
 
+        btnTabFiles = findViewById(R.id.btnTabFiles)
+        btnTabChat = findViewById(R.id.btnTabChat)
+        layoutFiles = findViewById(R.id.layoutFiles)
+        layoutChat = findViewById(R.id.layoutChat)
+        tvOnlinePeers = findViewById(R.id.tvOnlinePeers)
+        tvChatStatus = findViewById(R.id.tvChatStatus)
+        tvChatEmpty = findViewById(R.id.tvChatEmpty)
+        etNickname = findViewById(R.id.etNickname)
+        etChatInput = findViewById(R.id.etChatInput)
+        btnSendChat = findViewById(R.id.btnSendChat)
+        rvChat = findViewById(R.id.rvChat)
+
+        btnTabFiles.setOnClickListener { switchTab(showChat = false) }
+        btnTabChat.setOnClickListener { switchTab(showChat = true) }
+
+        btnSendChat.setOnClickListener { sendChatFromUi() }
+        etChatInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEND) {
+                sendChatFromUi()
+                true
+            } else {
+                false
+            }
+        }
+
         btnCancelDownload.setOnClickListener {
             downloadJob?.cancel()
         }
@@ -148,6 +214,9 @@ class MainActivity : AppCompatActivity() {
 
         rvRemote.layoutManager = LinearLayoutManager(this)
         rvRemote.adapter = remoteAdapter
+
+        rvChat.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
+        rvChat.adapter = chatAdapter
 
         findViewById<Button>(R.id.btnAddFiles).setOnClickListener {
             pickFilesLauncher.launch(arrayOf("*/*"))
@@ -174,9 +243,34 @@ class MainActivity : AppCompatActivity() {
         bindService(svcIntent, serviceConn, Context.BIND_AUTO_CREATE)
     }
 
+    private fun switchTab(showChat: Boolean) {
+        layoutFiles.visibility = if (showChat) View.GONE else View.VISIBLE
+        layoutChat.visibility = if (showChat) View.VISIBLE else View.GONE
+
+        val activeBg = ColorStateList.valueOf(Color.parseColor("#2563EB"))
+        val inactiveBg = ColorStateList.valueOf(Color.parseColor("#F1F5F9"))
+        val activeFg = Color.WHITE
+        val inactiveFg = Color.parseColor("#475569")
+
+        btnTabFiles.backgroundTintList = if (showChat) inactiveBg else activeBg
+        btnTabFiles.setTextColor(if (showChat) inactiveFg else activeFg)
+        btnTabChat.backgroundTintList = if (showChat) activeBg else inactiveBg
+        btnTabChat.setTextColor(if (showChat) activeFg else inactiveFg)
+    }
+
+    private fun sendChatFromUi() {
+        val text = etChatInput.text?.toString() ?: ""
+        if (text.isBlank()) return
+        etChatInput.setText("")
+        val nick = etNickname.text?.toString() ?: ""
+        shareService?.sendChatMessage(nick, text)
+    }
+
     override fun onDestroy() {
         if (bound) {
             shareService?.setRemoteListener(null)
+            shareService?.setPeerCountListener(null)
+            shareService?.setChatListener(null)
             unbindService(serviceConn)
             bound = false
         }
@@ -313,6 +407,38 @@ class MainActivity : AppCompatActivity() {
             holder.tvName.text = item.name
             holder.tvMeta.text = "${Protocol.formatSize(item.size)} · ${item.ip}:${item.port}"
             holder.btnDownload.setOnClickListener { onDownload(item) }
+        }
+
+        override fun getItemCount(): Int = items.size
+    }
+
+    private class ChatAdapter : RecyclerView.Adapter<ChatAdapter.VH>() {
+        var selfNodeId: String = ""
+        private var items: List<ChatMessage> = emptyList()
+        private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+
+        fun submit(list: List<ChatMessage>) {
+            items = list
+            notifyDataSetChanged()
+        }
+
+        class VH(v: View) : RecyclerView.ViewHolder(v) {
+            val tvMeta: TextView = v.findViewById(R.id.tvChatMeta)
+            val tvBody: TextView = v.findViewById(R.id.tvChatBody)
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val v = LayoutInflater.from(parent.context).inflate(R.layout.item_chat_message, parent, false)
+            return VH(v)
+        }
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val msg = items[position]
+            val isSelf = msg.senderId == selfNodeId && selfNodeId.isNotEmpty()
+            val timeStr = timeFmt.format(Date(msg.ts))
+            holder.tvMeta.text = if (isSelf) "[$timeStr] ${msg.senderName} (我)" else "[$timeStr] ${msg.senderName}"
+            holder.tvMeta.setTextColor(Color.parseColor(if (isSelf) "#059669" else "#2563EB"))
+            holder.tvBody.text = msg.text
         }
 
         override fun getItemCount(): Int = items.size

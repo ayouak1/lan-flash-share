@@ -89,6 +89,8 @@ struct BeaconPacket: Codable {
     var totalSize: Int64?
     var bye: Bool?
     var discover: Bool?
+    var chatCount: Int?
+    var chatHash: String?
 }
 
 struct SharedFileDto: Codable {
@@ -99,6 +101,111 @@ struct SharedFileDto: Codable {
 
 struct ManifestResponse: Codable {
     let files: [SharedFileDto]
+}
+
+struct ChatMessage: Codable, Identifiable, Hashable {
+    let id: String
+    let senderId: String
+    let senderName: String
+    let text: String
+    let ts: Int64
+}
+
+struct ChatSyncPayload: Codable {
+    let messages: [ChatMessage]
+}
+
+final class ChatStore {
+    private let lock = NSLock()
+    private var byId: [String: ChatMessage] = [:]
+    private var sorted: [ChatMessage] = []
+    private var seq: Int64 = 0
+    private var _chatHash: String = ""
+    var onChanged: (([ChatMessage]) -> Void)?
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return sorted.count
+    }
+
+    var chatHash: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return _chatHash
+    }
+
+    func getSnapshot() -> [ChatMessage] {
+        lock.lock()
+        defer { lock.unlock() }
+        return sorted
+    }
+
+    func createLocalMessage(nodeId: String, senderName: String, text: String) -> ChatMessage {
+        let ts = Int64(Date().timeIntervalSince1970 * 1000.0)
+        lock.lock()
+        seq += 1
+        let s = seq
+        lock.unlock()
+        let trimmedName = senderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeName = trimmedName.isEmpty
+            ? "匿名-\(String(nodeId.prefix(4)))"
+            : trimmedName
+        return ChatMessage(
+            id: "\(nodeId)-\(ts)-\(s)",
+            senderId: nodeId,
+            senderName: safeName,
+            text: text,
+            ts: ts
+        )
+    }
+
+    @discardableResult
+    func mergeMessages(_ incoming: [ChatMessage]) -> Bool {
+        if incoming.isEmpty { return false }
+        var added = false
+        var snapshot: [ChatMessage]?
+
+        lock.lock()
+        for msg in incoming {
+            if msg.id.isEmpty { continue }
+            if byId[msg.id] != nil { continue }
+            byId[msg.id] = msg
+            sorted.append(msg)
+            added = true
+        }
+        if added {
+            sorted.sort { a, b in
+                if a.ts != b.ts { return a.ts < b.ts }
+                return a.id < b.id
+            }
+            _chatHash = Self.computeHash(sorted)
+            snapshot = sorted
+        }
+        lock.unlock()
+
+        if added, let snap = snapshot {
+            onChanged?(snap)
+        }
+        return added
+    }
+
+    private static func computeHash(_ list: [ChatMessage]) -> String {
+        if list.isEmpty { return "" }
+        var hash: UInt64 = 14695981039346656037
+        let prime: UInt64 = 1099511628211
+        for (i, msg) in list.enumerated() {
+            if i > 0 {
+                hash ^= 10
+                hash = hash &* prime
+            }
+            for b in msg.id.utf8 {
+                hash ^= UInt64(b)
+                hash = hash &* prime
+            }
+        }
+        return String(format: "%016llx", hash)
+    }
 }
 
 struct SharedFileEntry: Identifiable, Hashable {

@@ -92,3 +92,98 @@ data class RemoteFileItem(
     val name: String,
     val size: Long
 )
+
+data class ChatMessage(
+    val id: String,
+    val senderId: String,
+    val senderName: String,
+    val text: String,
+    val ts: Long
+)
+
+class ChatStore {
+    private val lock = Any()
+    private val byId = HashMap<String, ChatMessage>()
+    private val sorted = ArrayList<ChatMessage>()
+    private var seq = 0L
+
+    @Volatile
+    var chatHash: String = ""
+        private set
+
+    private var onChanged: ((List<ChatMessage>) -> Unit)? = null
+
+    fun setOnChangedListener(cb: ((List<ChatMessage>) -> Unit)?) {
+        onChanged = cb
+        cb?.invoke(getSnapshot())
+    }
+
+    val count: Int
+        get() = synchronized(lock) { sorted.size }
+
+    fun getSnapshot(): List<ChatMessage> {
+        synchronized(lock) {
+            return ArrayList(sorted)
+        }
+    }
+
+    fun createLocalMessage(nodeId: String, senderName: String, text: String): ChatMessage {
+        val ts = System.currentTimeMillis()
+        val s = synchronized(lock) { ++seq }
+        val safeName = senderName.trim().ifEmpty {
+            "匿名-" + if (nodeId.length >= 4) nodeId.substring(0, 4) else nodeId
+        }
+        return ChatMessage(
+            id = "$nodeId-$ts-$s",
+            senderId = nodeId,
+            senderName = safeName,
+            text = text,
+            ts = ts
+        )
+    }
+
+    fun mergeMessages(incoming: List<ChatMessage>): Boolean {
+        if (incoming.isEmpty()) return false
+        var added = false
+        var snapshot: List<ChatMessage>? = null
+        synchronized(lock) {
+            for (msg in incoming) {
+                if (msg.id.isEmpty()) continue
+                if (byId.containsKey(msg.id)) continue
+                byId[msg.id] = msg
+                sorted.add(msg)
+                added = true
+            }
+            if (added) {
+                sorted.sortWith(Comparator { a, b ->
+                    val cmp = a.ts.compareTo(b.ts)
+                    if (cmp != 0) cmp else a.id.compareTo(b.id)
+                })
+                chatHash = computeHashLocked(sorted)
+                snapshot = ArrayList(sorted)
+            }
+        }
+        if (added && snapshot != null) {
+            onChanged?.invoke(snapshot!!)
+        }
+        return added
+    }
+
+    private fun computeHashLocked(list: List<ChatMessage>): String {
+        if (list.isEmpty()) return ""
+        var hash: ULong = 14695981039346656037UL
+        val prime: ULong = 1099511628211UL
+        for (i in list.indices) {
+            if (i > 0) {
+                hash = hash xor 10UL
+                hash *= prime
+            }
+            val bytes = list[i].id.toByteArray(Charsets.UTF_8)
+            for (b in bytes) {
+                hash = hash xor (b.toUByte().toULong())
+                hash *= prime
+            }
+        }
+        return hash.toString(16).padStart(16, '0')
+    }
+}

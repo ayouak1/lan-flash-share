@@ -19,6 +19,8 @@ namespace LanFlashShare
         public DateTime LastSeenUtc;
         public long Generation;
         public bool ManifestLoaded;
+        public string ChatHash = string.Empty;
+        public string LastFetchedChatHash = string.Empty;
         public List<RemoteFileItem> Files = new List<RemoteFileItem>();
     }
 
@@ -34,6 +36,7 @@ namespace LanFlashShare
         private CancellationTokenSource _cts;
 
         public event Action<List<RemoteFileItem>> RemoteFilesUpdated;
+        public event Action<int> PeerCountUpdated;
 
         public string NodeId
         {
@@ -97,22 +100,27 @@ namespace LanFlashShare
             BroadcastPacket(probe);
         }
 
-        public void BroadcastNow()
+        private BeaconPacket BuildBeaconPacket()
         {
             int count;
             long totalSize;
             _server.GetStats(out count, out totalSize);
-            if (count <= 0) return;
-
-            BeaconPacket pkt = new BeaconPacket
+            return new BeaconPacket
             {
                 Version = 1,
                 Id = _nodeId,
                 Port = _server.Port,
                 Count = count,
-                TotalSize = totalSize
+                TotalSize = totalSize,
+                ChatCount = _server.Chat.Count,
+                ChatHash = _server.Chat.ChatHash
             };
-            BroadcastPacket(pkt);
+        }
+
+        public void BroadcastNow()
+        {
+            if (_udp == null) return;
+            BroadcastPacket(BuildBeaconPacket());
         }
 
         public void SendBye()
@@ -184,38 +192,38 @@ namespace LanFlashShare
 
                     if (pkt.Discover)
                     {
-                        int count;
-                        long totalSize;
-                        _server.GetStats(out count, out totalSize);
-                        if (count > 0)
-                        {
-                            BeaconPacket reply = new BeaconPacket
-                            {
-                                Version = 1,
-                                Id = _nodeId,
-                                Port = _server.Port,
-                                Count = count,
-                                TotalSize = totalSize
-                            };
-                            SendPacketTo(reply, res.RemoteEndPoint);
-                        }
+                        SendPacketTo(BuildBeaconPacket(), res.RemoteEndPoint);
                         continue;
                     }
 
-                    if (pkt.Bye || pkt.Count <= 0)
+                    if (pkt.Bye)
                     {
                         bool removed = false;
+                        int peerCount = 0;
                         lock (_lock)
                         {
                             removed = _peers.Remove(pkt.Id);
+                            peerCount = _peers.Count;
                         }
-                        if (removed) NotifyFilesChanged();
+                        if (removed)
+                        {
+                            NotifyFilesChanged();
+                            NotifyPeerCountChanged(peerCount);
+                        }
                         continue;
                     }
 
+                    if (pkt.Port <= 0) continue;
+
                     string senderIp = res.RemoteEndPoint.Address.ToString();
-                    bool needFetch = false;
+                    bool needFetchFiles = false;
+                    bool filesCleared = false;
+                    bool needFetchChat = false;
+                    bool peerCountChanged = false;
+                    int currentPeerCount = 0;
                     long fetchGen = 0;
+                    string peerChatHash = pkt.ChatHash ?? string.Empty;
+
                     lock (_lock)
                     {
                         PeerState state;
@@ -230,16 +238,36 @@ namespace LanFlashShare
                                 TotalSize = pkt.TotalSize,
                                 LastSeenUtc = DateTime.UtcNow,
                                 Generation = 1,
-                                ManifestLoaded = false
+                                ManifestLoaded = pkt.Count <= 0,
+                                ChatHash = peerChatHash
                             };
                             _peers[pkt.Id] = state;
-                            needFetch = true;
-                            fetchGen = state.Generation;
+                            peerCountChanged = true;
+                            currentPeerCount = _peers.Count;
+                            if (pkt.Count > 0)
+                            {
+                                needFetchFiles = true;
+                                fetchGen = state.Generation;
+                            }
                         }
                         else
                         {
                             state.LastSeenUtc = DateTime.UtcNow;
-                            if (!state.ManifestLoaded || state.Ip != senderIp || state.Port != pkt.Port ||
+                            state.ChatHash = peerChatHash;
+                            if (pkt.Count <= 0)
+                            {
+                                if (state.Files.Count > 0)
+                                {
+                                    state.Files.Clear();
+                                    filesCleared = true;
+                                }
+                                state.Ip = senderIp;
+                                state.Port = pkt.Port;
+                                state.Count = 0;
+                                state.TotalSize = 0;
+                                state.ManifestLoaded = true;
+                            }
+                            else if (!state.ManifestLoaded || state.Ip != senderIp || state.Port != pkt.Port ||
                                 state.Count != pkt.Count || state.TotalSize != pkt.TotalSize)
                             {
                                 state.Ip = senderIp;
@@ -248,13 +276,24 @@ namespace LanFlashShare
                                 state.TotalSize = pkt.TotalSize;
                                 state.Generation++;
                                 state.ManifestLoaded = false;
-                                needFetch = true;
+                                needFetchFiles = true;
                                 fetchGen = state.Generation;
                             }
                         }
+
+                        if (!string.IsNullOrEmpty(peerChatHash) &&
+                            peerChatHash != _server.Chat.ChatHash &&
+                            peerChatHash != state.LastFetchedChatHash)
+                        {
+                            state.LastFetchedChatHash = peerChatHash;
+                            needFetchChat = true;
+                        }
                     }
 
-                    if (needFetch)
+                    if (peerCountChanged) NotifyPeerCountChanged(currentPeerCount);
+                    if (filesCleared) NotifyFilesChanged();
+
+                    if (needFetchFiles)
                     {
                         string peerId = pkt.Id;
                         string ip = senderIp;
@@ -262,6 +301,16 @@ namespace LanFlashShare
                         long gen = fetchGen;
                         var fetchTask = Task.Run(() => FetchManifestAsync(peerId, ip, port, gen));
                         GC.KeepAlive(fetchTask);
+                    }
+
+                    if (needFetchChat)
+                    {
+                        string peerId = pkt.Id;
+                        string ip = senderIp;
+                        int port = pkt.Port;
+                        string expectedHash = peerChatHash;
+                        var chatTask = Task.Run(() => FetchChatAsync(peerId, ip, port, expectedHash));
+                        GC.KeepAlive(chatTask);
                     }
                 }
                 catch
@@ -285,6 +334,7 @@ namespace LanFlashShare
                     BroadcastNow();
 
                     bool changed = false;
+                    int peerCount = 0;
                     DateTime cutoff = DateTime.UtcNow.AddMilliseconds(-Protocol.PeerTimeoutMs);
                     lock (_lock)
                     {
@@ -301,8 +351,13 @@ namespace LanFlashShare
                             _peers.Remove(expired[i]);
                             changed = true;
                         }
+                        peerCount = _peers.Count;
                     }
-                    if (changed) NotifyFilesChanged();
+                    if (changed)
+                    {
+                        NotifyFilesChanged();
+                        NotifyPeerCountChanged(peerCount);
+                    }
 
                     await Task.Delay(Protocol.BeaconIntervalMs, ct).ConfigureAwait(false);
                 }
@@ -356,6 +411,86 @@ namespace LanFlashShare
             }
         }
 
+        private async Task FetchChatAsync(string peerId, string ip, int port, string expectedHash)
+        {
+            try
+            {
+                string json = await MultiDownloader.HttpGetStringAsync(ip, port, "/chat").ConfigureAwait(false);
+                ChatSyncPayload payload = Protocol.FromJson<ChatSyncPayload>(json);
+                if (payload != null && payload.Messages != null && payload.Messages.Count > 0)
+                {
+                    _server.Chat.MergeMessages(payload.Messages);
+                }
+            }
+            catch
+            {
+                lock (_lock)
+                {
+                    PeerState state;
+                    if (_peers.TryGetValue(peerId, out state) && state.LastFetchedChatHash == expectedHash)
+                    {
+                        state.LastFetchedChatHash = string.Empty;
+                    }
+                }
+            }
+        }
+
+        public async Task SendChatMessageAsync(string senderName, string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            ChatMessage msg = _server.Chat.CreateLocalMessage(_nodeId, senderName, text.Trim());
+            _server.Chat.MergeMessages(new[] { msg });
+            BroadcastNow();
+
+            List<IPEndPoint> targets = new List<IPEndPoint>();
+            lock (_lock)
+            {
+                foreach (KeyValuePair<string, PeerState> kv in _peers)
+                {
+                    IPAddress ip;
+                    if (kv.Value.Port > 0 && IPAddress.TryParse(kv.Value.Ip, out ip))
+                    {
+                        targets.Add(new IPEndPoint(ip, kv.Value.Port));
+                    }
+                }
+            }
+
+            if (targets.Count == 0) return;
+
+            ChatSyncPayload payload = new ChatSyncPayload
+            {
+                Messages = new List<ChatMessage> { msg }
+            };
+            string json = Protocol.ToJson(payload);
+
+            List<Task> tasks = new List<Task>();
+            for (int i = 0; i < targets.Count; i++)
+            {
+                string targetIp = targets[i].Address.ToString();
+                int targetPort = targets[i].Port;
+                tasks.Add(Task.Run(async delegate
+                {
+                    try
+                    {
+                        await MultiDownloader.HttpPostJsonAsync(targetIp, targetPort, "/chat", json, 2500).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // Anti-entropy beacon will sync any missed peer
+                    }
+                }));
+            }
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+        }
+
+        public int GetOnlinePeerCount()
+        {
+            lock (_lock)
+            {
+                return _peers.Count;
+            }
+        }
+
         public List<RemoteFileItem> GetAllRemoteFiles()
         {
             List<RemoteFileItem> all = new List<RemoteFileItem>();
@@ -375,6 +510,15 @@ namespace LanFlashShare
             if (handler != null)
             {
                 handler(GetAllRemoteFiles());
+            }
+        }
+
+        private void NotifyPeerCountChanged(int count)
+        {
+            Action<int> handler = PeerCountUpdated;
+            if (handler != null)
+            {
+                handler(count);
             }
         }
     }

@@ -65,6 +65,49 @@ namespace LanFlashShare
             }
         }
 
+        public static async Task<string> HttpPostJsonAsync(string ip, int port, string path, string jsonBody, int timeoutMs = 4000)
+        {
+            using (TcpClient client = new TcpClient())
+            {
+                client.NoDelay = true;
+                Task connectTask = client.ConnectAsync(ip, port);
+                Task timeoutTask = Task.Delay(timeoutMs);
+                Task completed = await Task.WhenAny(connectTask, timeoutTask).ConfigureAwait(false);
+                if (completed != connectTask) throw new TimeoutException("Connect timeout");
+                await connectTask.ConfigureAwait(false);
+
+                using (NetworkStream stream = client.GetStream())
+                {
+                    byte[] bodyBytes = Encoding.UTF8.GetBytes(jsonBody ?? "{}");
+                    string header = string.Format(
+                        "POST {0} HTTP/1.1\r\nHost: {1}:{2}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {3}\r\nConnection: close\r\n\r\n",
+                        path, ip, port, bodyBytes.Length);
+                    byte[] headerBytes = Encoding.ASCII.GetBytes(header);
+                    await stream.WriteAsync(headerBytes, 0, headerBytes.Length).ConfigureAwait(false);
+                    if (bodyBytes.Length > 0)
+                    {
+                        await stream.WriteAsync(bodyBytes, 0, bodyBytes.Length).ConfigureAwait(false);
+                    }
+                    await stream.FlushAsync().ConfigureAwait(false);
+
+                    using (MemoryStream ms = new MemoryStream())
+                    {
+                        byte[] buf = new byte[4096];
+                        int n;
+                        while ((n = await ReadWithTimeoutAsync(stream, buf, 0, buf.Length, timeoutMs, CancellationToken.None).ConfigureAwait(false)) > 0)
+                        {
+                            ms.Write(buf, 0, n);
+                        }
+                        byte[] raw = ms.ToArray();
+                        int headerEnd = FindHeaderEnd(raw, raw.Length);
+                        if (headerEnd < 0) return string.Empty;
+                        int bodyStart = headerEnd + 4;
+                        return Encoding.UTF8.GetString(raw, bodyStart, raw.Length - bodyStart);
+                    }
+                }
+            }
+        }
+
         public static async Task<string> DownloadFileAsync(
             RemoteFileItem item,
             string destDir,

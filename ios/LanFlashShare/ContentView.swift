@@ -4,18 +4,33 @@ import UniformTypeIdentifiers
 final class ShareViewModel: ObservableObject {
     @Published var sharedFiles: [SharedFileEntry] = []
     @Published var remoteFiles: [RemoteFileItem] = []
+    @Published var chatMessages: [ChatMessage] = []
+    @Published var onlinePeerCount: Int = 0
     @Published var serverPort: Int = Int(Protocol.defaultHttpPort)
     @Published var statusText: String = "就绪 · 保存至「文件」App / LanShare"
     @Published var progressValue: Double = 0
     @Published var isDownloading: Bool = false
 
     private let server = HttpFileServer()
-    private lazy var discovery = UdpDiscovery(server: server) { [weak self] items in
-        self?.remoteFiles = items
-    }
+    private lazy var discovery = UdpDiscovery(
+        server: server,
+        onRemoteFilesUpdated: { [weak self] items in
+            self?.remoteFiles = items
+        },
+        onPeerCountUpdated: { [weak self] count in
+            self?.onlinePeerCount = count
+        }
+    )
     private var downloadToken: DownloadCancellationToken?
 
+    var nodeId: String { discovery.nodeId }
+
     init() {
+        server.chat.onChanged = { [weak self] msgs in
+            DispatchQueue.main.async {
+                self?.chatMessages = msgs
+            }
+        }
         server.start(preferredPort: Int(Protocol.defaultHttpPort))
         serverPort = server.port
         discovery.start()
@@ -36,17 +51,17 @@ final class ShareViewModel: ObservableObject {
     func removeShared(fid: String) {
         server.removeFile(fid: fid)
         sharedFiles = server.getSnapshot()
-        if sharedFiles.isEmpty {
-            discovery.sendBye()
-        } else {
-            discovery.broadcastNow()
-        }
+        discovery.broadcastNow()
     }
 
     func clearShared() {
         server.clearFiles()
         sharedFiles = []
-        discovery.sendBye()
+        discovery.broadcastNow()
+    }
+
+    func sendChat(senderName: String, text: String) {
+        discovery.sendChatMessage(senderName: senderName, text: text)
     }
 
     func refreshRemote() {
@@ -104,6 +119,9 @@ struct ContentView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @StateObject private var vm = ShareViewModel()
     @State private var showPicker = false
+    @State private var selectedTab: Int = 0
+    @State private var nickname: String = ""
+    @State private var chatInput: String = ""
 
     private var sharedTotalBytes: Int64 {
         vm.sharedFiles.reduce(0) { $0 + $1.size }
@@ -156,55 +174,71 @@ struct ContentView: View {
             }
             .padding(.top, 4)
 
-            if isRegularWidth {
-                HStack(spacing: 16) {
-                    localShareCard
-                    remoteFilesCard
-                }
-                .frame(maxHeight: .infinity)
-            } else {
-                VStack(spacing: 12) {
-                    localShareCard
-                    remoteFilesCard
-                }
-                .frame(maxHeight: .infinity)
+            Picker("", selection: $selectedTab) {
+                Text("文件传输").tag(0)
+                Text("局域网聊天 (\(vm.chatMessages.count))").tag(1)
             }
+            .pickerStyle(.segmented)
 
-            // Speed & Progress Card
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Text(vm.statusText)
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundColor(Color(red: 0.200, green: 0.255, blue: 0.333))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer()
-                    if vm.isDownloading {
-                        Text("\(Int(vm.progressValue * 100))%")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundColor(Color(red: 0.145, green: 0.388, blue: 0.922))
-                        Button("取消") {
-                            vm.cancelDownload()
-                        }
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color(red: 0.937, green: 0.267, blue: 0.267))
-                        .clipShape(Capsule())
+            if selectedTab == 0 {
+                if isRegularWidth {
+                    HStack(spacing: 16) {
+                        localShareCard
+                        remoteFilesCard
                     }
+                    .frame(maxHeight: .infinity)
+                } else {
+                    VStack(spacing: 12) {
+                        localShareCard
+                        remoteFilesCard
+                    }
+                    .frame(maxHeight: .infinity)
                 }
 
-                ProgressView(value: vm.progressValue)
-                    .tint(Color(red: 0.063, green: 0.725, blue: 0.506))
+                // Speed & Progress Card
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Text(vm.statusText)
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(Color(red: 0.200, green: 0.255, blue: 0.333))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        if vm.isDownloading {
+                            Text("\(Int(vm.progressValue * 100))%")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(Color(red: 0.145, green: 0.388, blue: 0.922))
+                            Button("取消") {
+                                vm.cancelDownload()
+                            }
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color(red: 0.937, green: 0.267, blue: 0.267))
+                            .clipShape(Capsule())
+                        }
+                    }
+
+                    ProgressView(value: vm.progressValue)
+                        .tint(Color(red: 0.063, green: 0.725, blue: 0.506))
+                }
+                .padding(12)
+                .background(Color.white)
+                .cornerRadius(16)
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(red: 0.886, green: 0.910, blue: 0.941), lineWidth: 1))
+            } else {
+                chatCard
+                    .frame(maxHeight: .infinity)
             }
-            .padding(12)
-            .background(Color.white)
-            .cornerRadius(16)
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(red: 0.886, green: 0.910, blue: 0.941), lineWidth: 1))
         }
         .padding(isRegularWidth ? 20 : 14)
         .background(Color(red: 0.945, green: 0.961, blue: 0.976).ignoresSafeArea())
+        .onAppear {
+            if nickname.isEmpty {
+                nickname = "匿名-\(String(vm.nodeId.prefix(4)))"
+            }
+        }
         .fileImporter(
             isPresented: $showPicker,
             allowedContentTypes: [.item],
@@ -382,5 +416,122 @@ struct ContentView: View {
         .background(Color.white)
         .cornerRadius(16)
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(red: 0.886, green: 0.910, blue: 0.941), lineWidth: 1))
+    }
+
+    private var chatCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("局域网聊天")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
+                Spacer()
+                Text("在线节点: \(vm.onlinePeerCount)")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(Color(red: 0.020, green: 0.588, blue: 0.412))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color(red: 0.925, green: 0.992, blue: 0.961))
+                    .clipShape(Capsule())
+            }
+
+            HStack(spacing: 8) {
+                Text("昵称:")
+                    .font(.system(size: 12))
+                    .foregroundColor(Color(red: 0.278, green: 0.333, blue: 0.412))
+                TextField("输入匿名昵称", text: $nickname)
+                    .font(.system(size: 13))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color(red: 0.973, green: 0.980, blue: 0.988))
+                    .cornerRadius(8)
+            }
+
+            Text("共 \(vm.chatMessages.count) 条消息 · 只要任意一人在线，历史记录自动同步")
+                .font(.system(size: 11))
+                .foregroundColor(Color(red: 0.392, green: 0.455, blue: 0.545))
+
+            if vm.chatMessages.isEmpty {
+                Spacer()
+                Text("暂无聊天消息\n发送消息后将实时同步给同局域网在线设备")
+                    .font(.system(size: 12))
+                    .foregroundColor(Color(red: 0.580, green: 0.639, blue: 0.722))
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                Spacer()
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(vm.chatMessages) { msg in
+                                let isSelf = msg.senderId == vm.nodeId
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("[\(formatChatTime(msg.ts))] \(msg.senderName)\(isSelf ? " (我)" : "")")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(isSelf
+                                            ? Color(red: 0.020, green: 0.588, blue: 0.412)
+                                            : Color(red: 0.145, green: 0.388, blue: 0.922))
+                                    Text(msg.text)
+                                        .font(.system(size: 14))
+                                        .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(Color(red: 0.973, green: 0.980, blue: 0.988))
+                                .cornerRadius(10)
+                                .id(msg.id)
+                            }
+                        }
+                    }
+                    .onChange(of: vm.chatMessages.count) { _ in
+                        if let lastId = vm.chatMessages.last?.id {
+                            withAnimation {
+                                proxy.scrollTo(lastId, anchor: .bottom)
+                            }
+                        }
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                TextField("输入消息...", text: $chatInput)
+                    .font(.system(size: 14))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(Color(red: 0.973, green: 0.980, blue: 0.988))
+                    .cornerRadius(10)
+                    .onSubmit {
+                        sendChatFromUi()
+                    }
+                Button("发送") {
+                    sendChatFromUi()
+                }
+                .font(.system(size: 13, weight: .bold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .background(Color(red: 0.145, green: 0.388, blue: 0.922))
+                .clipShape(Capsule())
+            }
+        }
+        .padding(isRegularWidth ? 16 : 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.white)
+        .cornerRadius(16)
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(red: 0.886, green: 0.910, blue: 0.941), lineWidth: 1))
+    }
+
+    private func sendChatFromUi() {
+        let trimmed = chatInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        chatInput = ""
+        vm.sendChat(senderName: nickname, text: trimmed)
+    }
+
+    private func formatChatTime(_ tsMs: Int64) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(tsMs) / 1000.0)
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm:ss"
+        return fmt.string(from: date)
     }
 }

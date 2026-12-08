@@ -27,6 +27,7 @@ class HttpFileServer(private val context: Context) {
     private val lock = Any()
     private val files = LinkedHashMap<String, SharedFileEntry>()
     private val nextFid = AtomicInteger(1)
+    val chat = ChatStore()
 
     private var serverSocket: ServerSocket? = null
     private var scope: CoroutineScope? = null
@@ -147,7 +148,29 @@ class HttpFileServer(private val context: Context) {
             client.use { sock ->
                 val input = sock.getInputStream()
                 val output = sock.getOutputStream()
-                val header = readHttpHeader(input) ?: return
+                val initialBuf = ByteArray(8192)
+                var initialTotal = 0
+                var headerEnd = -1
+                while (initialTotal < initialBuf.size) {
+                    val n = input.read(initialBuf, initialTotal, initialBuf.size - initialTotal)
+                    if (n <= 0) break
+                    initialTotal += n
+                    val scanStart = maxOf(0, initialTotal - n - 3)
+                    for (i in scanStart..(initialTotal - 4)) {
+                        if (initialBuf[i] == '\r'.code.toByte() &&
+                            initialBuf[i + 1] == '\n'.code.toByte() &&
+                            initialBuf[i + 2] == '\r'.code.toByte() &&
+                            initialBuf[i + 3] == '\n'.code.toByte()
+                        ) {
+                            headerEnd = i
+                            break
+                        }
+                    }
+                    if (headerEnd >= 0) break
+                }
+                if (headerEnd < 0) return
+
+                val header = String(initialBuf, 0, headerEnd, Charsets.US_ASCII)
                 val lines = header.split("\r\n")
                 if (lines.isEmpty()) return
                 val parts = lines[0].split(" ")
@@ -159,15 +182,54 @@ class HttpFileServer(private val context: Context) {
                 if (qIdx >= 0) path = path.substring(0, qIdx)
 
                 var rangeHeader: String? = null
+                var contentLength = 0
                 for (i in 1 until lines.size) {
                     if (lines[i].startsWith("Range:", ignoreCase = true)) {
                         rangeHeader = lines[i].substring(6).trim()
-                        break
+                    } else if (lines[i].startsWith("Content-Length:", ignoreCase = true)) {
+                        contentLength = lines[i].substring(15).trim().toIntOrNull() ?: 0
                     }
                 }
 
                 if (path == "/manifest" && (method == "GET" || method == "HEAD")) {
                     sendManifest(output, method == "HEAD")
+                    return
+                }
+
+                if (path == "/chat" && (method == "GET" || method == "HEAD")) {
+                    sendChat(output, method == "HEAD")
+                    return
+                }
+
+                if (path == "/chat" && method == "POST") {
+                    val bodyBytes = readBody(input, initialBuf, headerEnd + 4, initialTotal, contentLength)
+                    val bodyText = String(bodyBytes, Charsets.UTF_8)
+                    try {
+                        val root = JSONObject(bodyText)
+                        val arr = root.optJSONArray("messages")
+                        if (arr != null) {
+                            val list = ArrayList<ChatMessage>(arr.length())
+                            for (i in 0 until arr.length()) {
+                                val m = arr.optJSONObject(i) ?: continue
+                                val id = m.optString("id", "")
+                                val text = m.optString("text", "")
+                                if (id.isNotEmpty()) {
+                                    list.add(
+                                        ChatMessage(
+                                            id = id,
+                                            senderId = m.optString("senderId", ""),
+                                            senderName = m.optString("senderName", "匿名"),
+                                            text = text,
+                                            ts = m.optLong("ts", 0L)
+                                        )
+                                    )
+                                }
+                            }
+                            chat.mergeMessages(list)
+                        }
+                    } catch (_: Throwable) {
+                    }
+                    sendSimple(output, "200 OK", "application/json", "{\"ok\":true}")
                     return
                 }
 
@@ -183,25 +245,55 @@ class HttpFileServer(private val context: Context) {
         }
     }
 
-    private fun readHttpHeader(input: InputStream): String? {
-        val buf = ByteArray(8192)
-        var total = 0
-        while (total < buf.size) {
-            val n = input.read(buf, total, buf.size - total)
-            if (n <= 0) break
-            total += n
-            val scanStart = maxOf(0, total - n - 3)
-            for (i in scanStart..(total - 4)) {
-                if (buf[i] == '\r'.code.toByte() &&
-                    buf[i + 1] == '\n'.code.toByte() &&
-                    buf[i + 2] == '\r'.code.toByte() &&
-                    buf[i + 3] == '\n'.code.toByte()
-                ) {
-                    return String(buf, 0, i, Charsets.US_ASCII)
-                }
-            }
+    private fun readBody(
+        input: InputStream,
+        initialBuf: ByteArray,
+        bodyStart: Int,
+        initialTotal: Int,
+        contentLength: Int
+    ): ByteArray {
+        if (contentLength <= 0 || contentLength > 16 * 1024 * 1024) return ByteArray(0)
+        val body = ByteArray(contentLength)
+        val already = minOf(contentLength, maxOf(0, initialTotal - bodyStart))
+        if (already > 0) {
+            System.arraycopy(initialBuf, bodyStart, body, 0, already)
         }
-        return null
+        var offset = already
+        while (offset < contentLength) {
+            val n = input.read(body, offset, contentLength - offset)
+            if (n <= 0) break
+            offset += n
+        }
+        return if (offset < contentLength) body.copyOf(offset) else body
+    }
+
+    private fun sendChat(output: OutputStream, headOnly: Boolean) {
+        val arr = JSONArray()
+        for (m in chat.getSnapshot()) {
+            val obj = JSONObject()
+            obj.put("id", m.id)
+            obj.put("senderId", m.senderId)
+            obj.put("senderName", m.senderName)
+            obj.put("text", m.text)
+            obj.put("ts", m.ts)
+            arr.put(obj)
+        }
+        val root = JSONObject()
+        root.put("messages", arr)
+        val body = root.toString().toByteArray(Charsets.UTF_8)
+
+        val headers = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: application/json; charset=utf-8\r\n")
+            append("Content-Length: ").append(body.size).append("\r\n")
+            append("Connection: close\r\n\r\n")
+        }.toByteArray(Charsets.US_ASCII)
+
+        output.write(headers)
+        if (!headOnly && body.isNotEmpty()) {
+            output.write(body)
+        }
+        output.flush()
     }
 
     private fun sendManifest(output: OutputStream, headOnly: Boolean) {

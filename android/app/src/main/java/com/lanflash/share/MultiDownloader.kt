@@ -58,6 +58,36 @@ object MultiDownloader {
         }
     }
 
+    fun httpPostJson(ip: String, port: Int, path: String, jsonBody: String, timeoutMs: Int = 4000): String? {
+        Socket().use { sock ->
+            sock.tcpNoDelay = true
+            sock.soTimeout = timeoutMs
+            sock.connect(InetSocketAddress(ip, port), timeoutMs)
+            val bodyBytes = jsonBody.toByteArray(Charsets.UTF_8)
+            val header = "POST $path HTTP/1.1\r\nHost: $ip:$port\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${bodyBytes.size}\r\nConnection: close\r\n\r\n"
+            val out = sock.getOutputStream()
+            out.write(header.toByteArray(Charsets.US_ASCII))
+            if (bodyBytes.isNotEmpty()) {
+                out.write(bodyBytes)
+            }
+            out.flush()
+
+            val input = sock.getInputStream()
+            val ms = ByteArrayOutputStream()
+            val buf = ByteArray(4096)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                ms.write(buf, 0, n)
+            }
+            val raw = ms.toByteArray()
+            val headerEnd = findHeaderEnd(raw, raw.size)
+            if (headerEnd < 0) return null
+            val bodyStart = headerEnd + 4
+            return String(raw, bodyStart, raw.size - bodyStart, Charsets.UTF_8)
+        }
+    }
+
     suspend fun downloadFile(
         context: Context,
         item: RemoteFileItem,
