@@ -379,23 +379,46 @@ namespace LanFlashShare
                 Text = defaultNick,
                 BorderStyle = BorderStyle.FixedSingle,
                 Location = new Point(48, 3),
-                Width = 160
+                Width = Math.Max(140, nickBar.ClientSize.Width - 54),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
             };
             nickBar.Controls.Add(_txtNickname);
 
-            Panel chatInputBar = new Panel { Dock = DockStyle.Bottom, Height = 36, Padding = new Padding(0, 6, 0, 0) };
+            TableLayoutPanel chatInputBar = new TableLayoutPanel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 38,
+                Padding = new Padding(0, 6, 0, 0),
+                ColumnCount = 2,
+                RowCount = 1,
+                Margin = new Padding(0)
+            };
+            chatInputBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            chatInputBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 76f));
+            chatInputBar.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
             chatPanel.Controls.Add(chatInputBar);
 
-            _btnSendChat = CreateFlatButton("发送", Color.FromArgb(37, 99, 235), Color.White);
-            _btnSendChat.Dock = DockStyle.Right;
-            _btnSendChat.Width = 72;
-            _btnSendChat.Click += delegate { SendChatFromUi(); };
-            chatInputBar.Controls.Add(_btnSendChat);
+            Panel chatInputBox = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.White,
+                Padding = new Padding(6, 5, 6, 3),
+                Margin = new Padding(0, 0, 6, 0)
+            };
+            chatInputBox.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                using (Pen pen = new Pen(Color.FromArgb(203, 213, 225), 1f))
+                {
+                    e.Graphics.DrawRectangle(pen, 0, 0, chatInputBox.Width - 1, chatInputBox.Height - 1);
+                }
+            };
+            chatInputBar.Controls.Add(chatInputBox, 0, 0);
 
             _txtChatInput = new TextBox
             {
                 Dock = DockStyle.Fill,
-                BorderStyle = BorderStyle.FixedSingle
+                BorderStyle = BorderStyle.None,
+                BackColor = Color.White
             };
             _txtChatInput.KeyDown += delegate(object sender, KeyEventArgs e)
             {
@@ -405,14 +428,20 @@ namespace LanFlashShare
                     SendChatFromUi();
                 }
             };
-            chatInputBar.Controls.Add(_txtChatInput);
-            _txtChatInput.BringToFront();
+            chatInputBox.Controls.Add(_txtChatInput);
+
+            _btnSendChat = CreateFlatButton("发送", Color.FromArgb(37, 99, 235), Color.White);
+            _btnSendChat.Dock = DockStyle.Fill;
+            _btnSendChat.Margin = new Padding(0);
+            _btnSendChat.Click += delegate { SendChatFromUi(); };
+            chatInputBar.Controls.Add(_btnSendChat, 1, 0);
 
             _lblChatStatus = new Label
             {
                 Dock = DockStyle.Bottom,
                 Height = 20,
-                Text = "共 0 条消息 · 只要任意一人在线，历史记录自动同步",
+                AutoEllipsis = true,
+                Text = "共 0 条 · 在线节点自动同步记录",
                 Font = new Font("Microsoft YaHei UI", 8f),
                 ForeColor = Color.FromArgb(100, 116, 139),
                 TextAlign = ContentAlignment.MiddleLeft
@@ -787,7 +816,7 @@ namespace LanFlashShare
             _rtbChat.SelectionStart = _rtbChat.TextLength;
             _rtbChat.ScrollToCaret();
 
-            _lblChatStatus.Text = string.Format("共 {0} 条消息 · 只要任意一人在线，历史记录自动同步", list.Count);
+            _lblChatStatus.Text = string.Format("共 {0} 条 · 在线节点自动同步记录", list.Count);
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
