@@ -87,7 +87,7 @@ class MainActivity : AppCompatActivity() {
     private var customTreeUri: Uri? = null
 
     private val pickFilesLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
+        ActivityResultContracts.GetMultipleContents()
     ) { uris ->
         if (uris.isNotEmpty()) {
             for (u in uris) {
@@ -246,7 +246,7 @@ class MainActivity : AppCompatActivity() {
         rvChat.adapter = chatAdapter
 
         findViewById<Button>(R.id.btnAddFiles).setOnClickListener {
-            pickFilesLauncher.launch(arrayOf("*/*"))
+            pickFilesLauncher.launch("*/*")
         }
         findViewById<Button>(R.id.btnClearShare).setOnClickListener {
             shareService?.clearSharedFiles()
