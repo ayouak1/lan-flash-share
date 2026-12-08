@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -458,10 +459,32 @@ namespace LanFlashShare
                 WordWrap = true,
                 DetectUrls = true
             };
-            ContextMenuStrip chatMenu = new ContextMenuStrip();
-            chatMenu.Items.Add("复制选中文本", null, delegate
+            int lastRightClickChar = 0;
+            _rtbChat.MouseDown += delegate(object sender, MouseEventArgs e)
             {
-                SafeSetClipboardText(_rtbChat.SelectedText);
+                if (e.Button == MouseButtons.Right)
+                {
+                    lastRightClickChar = _rtbChat.GetCharIndexFromPosition(e.Location);
+                }
+            };
+            _rtbChat.LinkClicked += delegate(object sender, LinkClickedEventArgs e)
+            {
+                try { Process.Start(e.LinkText); } catch { }
+            };
+
+            ContextMenuStrip chatMenu = new ContextMenuStrip();
+            chatMenu.Items.Add("复制选中/当前行", null, delegate
+            {
+                string target = _rtbChat.SelectedText;
+                if (string.IsNullOrEmpty(target) && _rtbChat.Lines.Length > 0)
+                {
+                    int lineIdx = _rtbChat.GetLineFromCharIndex(lastRightClickChar);
+                    if (lineIdx >= 0 && lineIdx < _rtbChat.Lines.Length)
+                    {
+                        target = _rtbChat.Lines[lineIdx];
+                    }
+                }
+                SafeSetClipboardText(target);
             });
             chatMenu.Items.Add("复制全部聊天记录", null, delegate
             {
@@ -507,17 +530,55 @@ namespace LanFlashShare
             bottomPanel.Controls.Add(_progressBar);
         }
 
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool OpenClipboard(IntPtr hWndNewOwner);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool CloseClipboard();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool EmptyClipboard();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+
         private void SafeSetClipboardText(string text)
         {
             if (string.IsNullOrEmpty(text)) return;
             try
             {
-                Clipboard.SetDataObject(text, true, 10, 50);
+                Clipboard.SetDataObject(text, true, 5, 30);
+                _lblChatStatus.Text = string.Format("已复制 {0} 个字符到剪贴板", text.Length);
+                return;
             }
-            catch (Exception ex)
+            catch { }
+
+            for (int attempt = 0; attempt < 10; attempt++)
             {
-                _lblSpeed.Text = "复制失败（剪贴板被占用）: " + ex.Message;
+                if (OpenClipboard(this.Handle))
+                {
+                    try
+                    {
+                        EmptyClipboard();
+                        IntPtr hGlobal = Marshal.StringToHGlobalUni(text);
+                        if (SetClipboardData(13, hGlobal) == IntPtr.Zero)
+                        {
+                            Marshal.FreeHGlobal(hGlobal);
+                        }
+                        else
+                        {
+                            _lblChatStatus.Text = string.Format("已复制 {0} 个字符到剪贴板", text.Length);
+                            return;
+                        }
+                    }
+                    finally
+                    {
+                        CloseClipboard();
+                    }
+                }
+                Thread.Sleep(25);
             }
+            _lblChatStatus.Text = "复制失败：剪贴板正被其他程序占用";
         }
 
         private static Panel CreateCardPanel()
