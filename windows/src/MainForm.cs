@@ -446,19 +446,12 @@ namespace LanFlashShare
             chatInputBar.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
             chatPanel.Controls.Add(chatInputBar);
 
-            Panel chatInputBox = new Panel
+            BorderPanel chatInputBox = new BorderPanel(Color.FromArgb(203, 213, 225))
             {
                 Dock = DockStyle.Fill,
                 BackColor = Color.White,
                 Padding = new Padding(6, 5, 6, 3),
                 Margin = new Padding(0, 0, 6, 0)
-            };
-            chatInputBox.Paint += delegate(object sender, PaintEventArgs e)
-            {
-                using (Pen pen = new Pen(Color.FromArgb(203, 213, 225), 1f))
-                {
-                    e.Graphics.DrawRectangle(pen, 0, 0, chatInputBox.Width - 1, chatInputBox.Height - 1);
-                }
             };
             chatInputBar.Controls.Add(chatInputBox, 0, 0);
 
@@ -682,20 +675,38 @@ namespace LanFlashShare
             }
         }
 
+        private sealed class BorderPanel : Panel
+        {
+            private readonly Color _borderColor;
+
+            public BorderPanel(Color borderColor)
+            {
+                _borderColor = borderColor;
+                SetStyle(
+                    ControlStyles.ResizeRedraw |
+                    ControlStyles.OptimizedDoubleBuffer |
+                    ControlStyles.AllPaintingInWmPaint |
+                    ControlStyles.UserPaint,
+                    true);
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                base.OnPaint(e);
+                using (Pen pen = new Pen(_borderColor, 1f))
+                {
+                    e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+                }
+            }
+        }
+
         private static Panel CreateCardPanel()
         {
-            Panel p = new Panel();
+            BorderPanel p = new BorderPanel(Color.FromArgb(226, 232, 240));
             p.Dock = DockStyle.Fill;
             p.BackColor = Color.White;
             p.Padding = new Padding(12);
             p.Margin = new Padding(0, 0, 0, 8);
-            p.Paint += delegate(object sender, PaintEventArgs e)
-            {
-                using (Pen pen = new Pen(Color.FromArgb(226, 232, 240), 1f))
-                {
-                    e.Graphics.DrawRectangle(pen, 0, 0, p.Width - 1, p.Height - 1);
-                }
-            };
             return p;
         }
 
