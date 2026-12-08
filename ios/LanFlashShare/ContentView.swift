@@ -449,7 +449,7 @@ struct ContentView: View {
                                         .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
                                         .lineLimit(1)
                                         .truncationMode(.middle)
-                                    Text("\(Protocol.formatSize(item.size)) · \(item.ip):\(item.port)")
+                                    Text(Protocol.formatSize(item.size))
                                         .font(.system(size: 11))
                                         .foregroundColor(Color(red: 0.392, green: 0.455, blue: 0.545))
                                 }
