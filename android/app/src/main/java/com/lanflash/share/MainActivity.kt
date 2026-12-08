@@ -199,12 +199,20 @@ class MainActivity : AppCompatActivity() {
         val basePad = (14 * resources.displayMetrics.density).toInt()
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             v.setPadding(
                 basePad + bars.left,
                 basePad + bars.top,
                 basePad + bars.right,
-                basePad + bars.bottom
+                basePad + maxOf(bars.bottom, ime.bottom)
             )
+            if (ime.bottom > 0 && layoutChat.visibility == View.VISIBLE && chatAdapter.itemCount > 0) {
+                rvChat.post {
+                    if (chatAdapter.itemCount > 0) {
+                        rvChat.scrollToPosition(chatAdapter.itemCount - 1)
+                    }
+                }
+            }
             insets
         }
 
@@ -325,6 +333,13 @@ class MainActivity : AppCompatActivity() {
         btnTabFiles.setTextColor(if (showChat) inactiveFg else activeFg)
         btnTabChat.backgroundTintList = if (showChat) activeBg else inactiveBg
         btnTabChat.setTextColor(if (showChat) activeFg else inactiveFg)
+        if (showChat && chatAdapter.itemCount > 0) {
+            rvChat.post {
+                if (chatAdapter.itemCount > 0) {
+                    rvChat.scrollToPosition(chatAdapter.itemCount - 1)
+                }
+            }
+        }
     }
 
     private fun sendChatFromUi() {
