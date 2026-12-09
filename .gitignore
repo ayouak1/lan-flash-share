@@ -7,3 +7,12 @@ android/local.properties
 ios/build/
 ios/dist/
 ios/*.xcodeproj/
+
+# Signing keys - never commit
+*.keystore
+*.jks
+android/app/lanflash.keystore
+
+# Build outputs
+windows/dist/
+android/dist/

@@ -15,22 +15,39 @@ android {
         versionName = "1.1.0"
     }
 
+    val keystoreFile = file("lanflash.keystore")
+    val keystoreStorePassword = System.getenv("LANFLASH_STORE_PASSWORD")
+        ?: project.findProperty("lanflash.storePassword") as String?
+    val keystoreKeyPassword = System.getenv("LANFLASH_KEY_PASSWORD")
+        ?: project.findProperty("lanflash.keyPassword") as String?
+    val keystoreKeyAlias = System.getenv("LANFLASH_KEY_ALIAS")
+        ?: project.findProperty("lanflash.keyAlias") as String? ?: "lanflash"
+    val hasSharedSigning = keystoreFile.exists() &&
+        !keystoreStorePassword.isNullOrBlank() &&
+        !keystoreKeyPassword.isNullOrBlank()
+
     signingConfigs {
-        create("shared") {
-            storeFile = file("lanflash.keystore")
-            storeType = "PKCS12"
-            storePassword = "REDACTED_OLD_PASSWORD"
-            keyAlias = "lanflash"
-            keyPassword = "REDACTED_OLD_PASSWORD"
+        if (hasSharedSigning) {
+            create("shared") {
+                storeFile = keystoreFile
+                storeType = "PKCS12"
+                storePassword = keystoreStorePassword
+                keyAlias = keystoreKeyAlias
+                keyPassword = keystoreKeyPassword
+            }
         }
     }
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("shared")
+            if (hasSharedSigning) {
+                signingConfig = signingConfigs.getByName("shared")
+            }
         }
         release {
-            signingConfig = signingConfigs.getByName("shared")
+            if (hasSharedSigning) {
+                signingConfig = signingConfigs.getByName("shared")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

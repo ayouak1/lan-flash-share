@@ -65,9 +65,24 @@ jobs:
         with:
           gradle-version: 8.9
 
+      - name: Restore Android signing keystore
+        if: ${{ secrets.LANFLASH_KEYSTORE_BASE64 != '' }}
+        shell: bash
+        run: |
+          echo "${{ secrets.LANFLASH_KEYSTORE_BASE64 }}" | base64 -d > android/app/lanflash.keystore
+
       - name: Build Debug APK
         working-directory: android
+        env:
+          LANFLASH_STORE_PASSWORD: ${{ secrets.LANFLASH_STORE_PASSWORD }}
+          LANFLASH_KEY_PASSWORD: ${{ secrets.LANFLASH_KEY_PASSWORD }}
+          LANFLASH_KEY_ALIAS: ${{ secrets.LANFLASH_KEY_ALIAS }}
         run: gradle assembleDebug --no-daemon
+
+      - name: Remove temporary signing keystore
+        if: always()
+        shell: bash
+        run: rm -f android/app/lanflash.keystore
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
