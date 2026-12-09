@@ -15,22 +15,46 @@ android {
         versionName = "1.1.0"
     }
 
+    // Signing keystore is NEVER committed. Put lanflash.keystore in
+    // android/app/ locally (it is gitignored) and supply passwords via
+    // environment variables or ~/.gradle/gradle.properties (also not committed):
+    //   LANFLASH_STORE_PASSWORD / LANFLASH_KEY_PASSWORD / LANFLASH_KEY_ALIAS
+    //   lanflash.storePassword / lanflash.keyPassword / lanflash.keyAlias
+    // The keystore previously committed to this repo, with the password
+    // "lanflash123", is compromised and must be rotated - do not reuse it.
+    // Without a keystore, debug uses the default debug key and release
+    // builds unsigned, so a fresh checkout still builds.
+    val keystoreFile = file("lanflash.keystore")
+    val keystoreStorePassword = System.getenv("LANFLASH_STORE_PASSWORD")
+        ?: project.findProperty("lanflash.storePassword") as String?
+    val keystoreKeyPassword = System.getenv("LANFLASH_KEY_PASSWORD")
+        ?: project.findProperty("lanflash.keyPassword") as String?
+    val keystoreKeyAlias = System.getenv("LANFLASH_KEY_ALIAS")
+        ?: project.findProperty("lanflash.keyAlias") as String? ?: "lanflash"
+    val hasReleaseKeystore = keystoreFile.exists()
+        && !keystoreStorePassword.isNullOrBlank()
+        && !keystoreKeyPassword.isNullOrBlank()
+
     signingConfigs {
-        create("shared") {
-            storeFile = file("lanflash.keystore")
-            storeType = "PKCS12"
-            storePassword = "lanflash123"
-            keyAlias = "lanflash"
-            keyPassword = "lanflash123"
+        if (hasReleaseKeystore) {
+            create("shared") {
+                storeFile = keystoreFile
+                storeType = "PKCS12"
+                storePassword = keystoreStorePassword
+                keyAlias = keystoreKeyAlias
+                keyPassword = keystoreKeyPassword
+            }
         }
     }
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("shared")
+            // Default debug signing; do not require the release keystore.
         }
         release {
-            signingConfig = signingConfigs.getByName("shared")
+            if (hasReleaseKeystore) {
+                signingConfig = signingConfigs.getByName("shared")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
