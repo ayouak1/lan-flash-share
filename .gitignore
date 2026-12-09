@@ -7,3 +7,12 @@ android/local.properties
 ios/build/
 ios/dist/
 ios/*.xcodeproj/
+
+# Signing keys - never commit. The keystore committed before 2026-12-09
+# is compromised and must be rotated; do not reuse it.
+*.keystore
+*.jks
+android/app/lanflash.keystore
+
+# Build outputs - do not commit compiled binaries
+windows/dist/
