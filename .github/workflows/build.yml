@@ -66,10 +66,13 @@ jobs:
           gradle-version: 8.9
 
       - name: Restore Android signing keystore
-        if: ${{ secrets.LANFLASH_KEYSTORE_BASE64 != '' }}
         shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.LANFLASH_KEYSTORE_BASE64 }}
         run: |
-          echo "${{ secrets.LANFLASH_KEYSTORE_BASE64 }}" | base64 -d > android/app/lanflash.keystore
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > android/app/lanflash.keystore
+          fi
 
       - name: Build Debug APK
         working-directory: android
