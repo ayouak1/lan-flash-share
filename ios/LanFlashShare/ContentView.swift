@@ -76,6 +76,58 @@ final class ShareViewModel: ObservableObject {
         discovery.sendDiscoverProbe()
     }
 
+    func importFromShareExtension(url: URL?, senderName: String) -> Int {
+        var switchedTab = -1
+        let appGroupId = "group.com.lanflash.share"
+
+        if let groupDir = FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: appGroupId)?
+            .appendingPathComponent("IncomingShare", isDirectory: true),
+           let entries = try? FileManager.default.contentsOfDirectory(at: groupDir, includingPropertiesForKeys: nil) {
+            let files = entries.filter { !$0.lastPathComponent.hasPrefix(".") }
+            if !files.isEmpty {
+                let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+                    .appendingPathComponent("SharedIncoming", isDirectory: true)
+                try? FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+                var copied: [URL] = []
+                for src in files {
+                    var dst = docs.appendingPathComponent(src.lastPathComponent)
+                    if FileManager.default.fileExists(atPath: dst.path) {
+                        dst = docs.appendingPathComponent("\(Int(Date().timeIntervalSince1970))_\(src.lastPathComponent)")
+                    }
+                    if (try? FileManager.default.moveItem(at: src, to: dst)) != nil {
+                        copied.append(dst)
+                    } else if (try? FileManager.default.copyItem(at: src, to: dst)) != nil {
+                        try? FileManager.default.removeItem(at: src)
+                        copied.append(dst)
+                    }
+                }
+                if !copied.isEmpty {
+                    addFiles(urls: copied)
+                    statusText = "已从系统分享加入 \(copied.count) 个文件并广播"
+                    switchedTab = 0
+                }
+            }
+        }
+
+        var sharedText: String? = nil
+        if let ud = UserDefaults(suiteName: appGroupId),
+           let t = ud.string(forKey: "PendingShareText"), !t.isEmpty {
+            sharedText = t
+            ud.removeObject(forKey: "PendingShareText")
+            ud.synchronize()
+        } else if let url = url,
+                  let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  let t = comps.queryItems?.first(where: { $0.name == "text" })?.value, !t.isEmpty {
+            sharedText = t
+        }
+        if let txt = sharedText {
+            sendChat(senderName: senderName, text: txt)
+            if switchedTab < 0 { switchedTab = 1 }
+        }
+        return switchedTab
+    }
+
     func cancelDownload() {
         downloadToken?.cancel()
     }
@@ -288,6 +340,16 @@ struct ContentView: View {
             if nickname.isEmpty {
                 nickname = "匿名-\(String(vm.nodeId.prefix(4)))"
             }
+            let tab = vm.importFromShareExtension(url: nil, senderName: nickname)
+            if tab >= 0 { selectedTab = tab }
+        }
+        .onOpenURL { url in
+            let tab = vm.importFromShareExtension(url: url, senderName: nickname)
+            if tab >= 0 { selectedTab = tab }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            let tab = vm.importFromShareExtension(url: nil, senderName: nickname)
+            if tab >= 0 { selectedTab = tab }
         }
         .sheet(item: $previewItem) { item in
             ImagePreviewSheet(item: item) {

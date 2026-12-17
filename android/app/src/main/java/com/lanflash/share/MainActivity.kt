@@ -16,6 +16,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.provider.OpenableColumns
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -97,6 +98,8 @@ class MainActivity : AppCompatActivity() {
     private var downloadJob: Job? = null
     private var currentRemoteItems: List<RemoteFileItem> = emptyList()
     private var customTreeUri: Uri? = null
+    private val pendingSharedUris = ArrayList<Uri>()
+    private var pendingSharedText: String? = null
 
     private val pickFilesLauncher = registerForActivityResult(
         ActivityResultContracts.GetMultipleContents()
@@ -182,6 +185,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             refreshSharedList()
+            flushPendingIncomingShare()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -302,6 +306,123 @@ class MainActivity : AppCompatActivity() {
         val svcIntent = Intent(this, ShareService::class.java)
         ContextCompat.startForegroundService(this, svcIntent)
         bindService(svcIntent, serviceConn, Context.BIND_AUTO_CREATE)
+        handleIncomingShareIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingShareIntent(intent)
+    }
+
+    private fun handleIncomingShareIntent(intent: Intent?) {
+        if (intent == null) return
+        val action = intent.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+
+        val uris = ArrayList<Uri>()
+        if (action == Intent.ACTION_SEND) {
+            @Suppress("DEPRECATION")
+            val single: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            if (single != null) uris.add(single)
+        } else {
+            @Suppress("DEPRECATION")
+            val list: ArrayList<Uri>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+            }
+            if (list != null) uris.addAll(list)
+        }
+
+        if (uris.isEmpty() && intent.clipData != null) {
+            val cd = intent.clipData!!
+            for (i in 0 until cd.itemCount) {
+                cd.getItemAt(i).uri?.let { uris.add(it) }
+            }
+        }
+
+        if (uris.isNotEmpty()) {
+            stageAndShareIncomingUris(uris)
+            return
+        }
+
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+        if (!sharedText.isNullOrBlank()) {
+            pendingSharedText = sharedText
+            flushPendingIncomingShare()
+        }
+    }
+
+    private fun stageAndShareIncomingUris(uris: List<Uri>) {
+        uiScope.launch {
+            val staged = withContext(Dispatchers.IO) {
+                val out = ArrayList<Uri>()
+                val dir = File(cacheDir, "incoming_share")
+                if (!dir.exists()) dir.mkdirs()
+                for (u in uris) {
+                    if (u.scheme == "file") {
+                        out.add(u)
+                        continue
+                    }
+                    try {
+                        var name = "shared_${System.currentTimeMillis()}"
+                        contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) {
+                                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                if (idx >= 0) {
+                                    val n = c.getString(idx)
+                                    if (!n.isNullOrBlank()) name = n
+                                }
+                            }
+                        }
+                        val safeName = name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                        var dest = File(dir, safeName)
+                        if (dest.exists()) {
+                            dest = File(dir, "${System.currentTimeMillis()}_$safeName")
+                        }
+                        contentResolver.openInputStream(u)?.use { input ->
+                            FileOutputStream(dest).use { output ->
+                                input.copyTo(output, 262144)
+                            }
+                        }
+                        if (dest.exists() && dest.length() > 0) {
+                            out.add(Uri.fromFile(dest))
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+                out
+            }
+            if (staged.isNotEmpty()) {
+                pendingSharedUris.addAll(staged)
+                flushPendingIncomingShare()
+            }
+        }
+    }
+
+    private fun flushPendingIncomingShare() {
+        val svc = shareService ?: return
+        if (pendingSharedUris.isNotEmpty()) {
+            val copy = ArrayList(pendingSharedUris)
+            pendingSharedUris.clear()
+            svc.addSharedUris(copy)
+            refreshSharedList()
+            switchTab(showChat = false)
+            Toast.makeText(this, "已从系统分享加入 ${copy.size} 个文件并开始广播", Toast.LENGTH_SHORT).show()
+        }
+        val text = pendingSharedText
+        if (!text.isNullOrBlank()) {
+            pendingSharedText = null
+            val nick = etNickname.text?.toString() ?: ""
+            svc.sendChatMessage(nick, text)
+            switchTab(showChat = true)
+            Toast.makeText(this, "已将分享内容发送到局域网聊天", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun updateDownloadDirStatus() {

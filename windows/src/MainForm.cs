@@ -1,72 +1,54 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.IO;
+using System.IO.Pipes;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
 
 namespace LanFlashShare
 {
     public class MainForm : Form
     {
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
         private readonly HttpFileServer _server;
         private readonly UdpDiscovery _discovery;
+        private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
+        private readonly Dictionary<string, long> _remoteFirstSeen = new Dictionary<string, long>();
+
+        private WebView2 _webView;
+        private bool _webReady;
         private string _downloadDir;
-        private readonly string _configDir;
-
-        private ListView _lvShare;
-        private ListView _lvRemote;
-        private Label _lblShareStatus;
-        private Label _lblRemoteStatus;
-        private Label _lblSpeed;
-        private ProgressBar _progressBar;
-        private Button _btnDownloadSelected;
-        private Button _btnDownloadAll;
-        private Button _btnCancelDownload;
-
-        private RichTextBox _rtbChat;
-        private TextBox _txtChatInput;
-        private TextBox _txtNickname;
-        private Label _lblChatStatus;
-        private Label _lblOnlinePeers;
-        private Button _btnSendChat;
-
-        private struct ChatBodySpan
-        {
-            public int TotalStart;
-            public int TotalEnd;
-            public int BodyStart;
-            public int BodyLength;
-        }
-
+        private int _peerCount;
         private List<RemoteFileItem> _remoteItems = new List<RemoteFileItem>();
-        private readonly List<ChatBodySpan> _chatBodySpans = new List<ChatBodySpan>();
+        private List<ChatMessage> _chatMessages = new List<ChatMessage>();
         private CancellationTokenSource _downloadCts;
         private bool _isDownloading;
+        private readonly string[] _startupArgs;
+        private readonly CancellationTokenSource _pipeCts = new CancellationTokenSource();
 
-        public MainForm()
+        public MainForm(string[] startupArgs = null)
         {
-            _configDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "LanShare");
+            _startupArgs = startupArgs;
             _downloadDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                "Downloads",
-                "LanShare");
-            try
+                "Downloads");
+            if (!Directory.Exists(_downloadDir))
             {
-                string cfgPath = Path.Combine(_configDir, "download_dir.txt");
-                if (File.Exists(cfgPath))
-                {
-                    string saved = File.ReadAllText(cfgPath).Trim();
-                    if (!string.IsNullOrEmpty(saved)) _downloadDir = saved;
-                }
+                _downloadDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
             }
-            catch { }
 
             _server = new HttpFileServer();
             _discovery = new UdpDiscovery(_server, true);
@@ -78,795 +60,474 @@ namespace LanFlashShare
 
             _server.Start(Protocol.DefaultHttpPort);
             _discovery.Start();
-            _lblShareStatus.Text = string.Format("未分享文件 · 服务端口: {0}", _server.Port);
+            StartSingleInstancePipeServer();
+            if (_startupArgs != null && _startupArgs.Length > 0)
+            {
+                AddExternalFiles(_startupArgs);
+            }
+        }
+
+        private void StartSingleInstancePipeServer()
+        {
+            Task.Run(async delegate
+            {
+                while (!_pipeCts.IsCancellationRequested)
+                {
+                    try
+                    {
+                        using (NamedPipeServerStream server = new NamedPipeServerStream(
+                            Program.PipeName,
+                            PipeDirection.In,
+                            1,
+                            PipeTransmissionMode.Byte,
+                            PipeOptions.Asynchronous))
+                        {
+                            await server.WaitForConnectionAsync(_pipeCts.Token);
+                            using (StreamReader reader = new StreamReader(server, Encoding.UTF8))
+                            {
+                                string body = await reader.ReadToEndAsync();
+                                if (!IsDisposed && !string.IsNullOrEmpty(body))
+                                {
+                                    BeginInvoke(new Action(delegate
+                                    {
+                                        if (WindowState == FormWindowState.Minimized)
+                                        {
+                                            WindowState = FormWindowState.Normal;
+                                        }
+                                        Activate();
+                                        if (body != "__ACTIVATE__")
+                                        {
+                                            string[] paths = body.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                                            AddExternalFiles(paths);
+                                        }
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+                    catch
+                    {
+                        Thread.Sleep(200);
+                    }
+                }
+            });
+        }
+
+        private void AddExternalFiles(string[] paths)
+        {
+            if (paths == null || paths.Length == 0) return;
+            List<string> valid = new List<string>();
+            foreach (string p in paths)
+            {
+                if (!string.IsNullOrWhiteSpace(p) && (File.Exists(p) || Directory.Exists(p)))
+                {
+                    valid.Add(p);
+                }
+            }
+            if (valid.Count > 0)
+            {
+                _server.AddFiles(valid.ToArray());
+                PushShared();
+                _discovery.BroadcastNow();
+                PostToWeb(new { type = "toast", text = string.Format("已通过右键发送加入 {0} 个项目", valid.Count) });
+            }
         }
 
         private void InitializeUi()
         {
             Text = "局域网极速快传 · 完全匿名";
-            Size = new Size(1120, 680);
-            MinimumSize = new Size(880, 540);
+            Size = new Size(1160, 720);
+            MinimumSize = new Size(880, 560);
             StartPosition = FormStartPosition.CenterScreen;
-            Font = new Font("Microsoft YaHei UI", 9.5f);
-            BackColor = Color.FromArgb(241, 245, 249);
+            BackColor = Color.FromArgb(7, 11, 20);
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
-            TableLayoutPanel root = new TableLayoutPanel();
-            root.Dock = DockStyle.Fill;
-            root.Padding = new Padding(14);
-            root.ColumnCount = 1;
-            root.RowCount = 3;
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48f));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 62f));
-            Controls.Add(root);
-
-            // --- Brand Header ---
-            Panel brandBar = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 6) };
-            root.Controls.Add(brandBar, 0, 0);
-
-            PictureBox picBrand = new PictureBox
-            {
-                Size = new Size(34, 34),
-                Location = new Point(2, 4),
-                SizeMode = PictureBoxSizeMode.Zoom
-            };
-            if (Icon != null)
-            {
-                picBrand.Image = Icon.ToBitmap();
-            }
-            brandBar.Controls.Add(picBrand);
-
-            Label lblBrandTitle = new Label
-            {
-                Text = "局域网极速快传",
-                AutoSize = true,
-                Font = new Font("Microsoft YaHei UI", 12.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(15, 23, 42),
-                Location = new Point(44, 1)
-            };
-            brandBar.Controls.Add(lblBrandTitle);
-
-            Label lblBrandSub = new Label
-            {
-                Text = "免登录 · 局域网广播 · 6线程并发",
-                AutoSize = true,
-                Font = new Font("Microsoft YaHei UI", 8.5f),
-                ForeColor = Color.FromArgb(100, 116, 139),
-                Location = new Point(45, 24)
-            };
-            brandBar.Controls.Add(lblBrandSub);
-
-            Label lblAnonBadge = new Label
-            {
-                Text = "  完全匿名  ",
-                AutoSize = true,
-                Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(5, 150, 105),
-                BackColor = Color.FromArgb(236, 253, 245),
-                Padding = new Padding(4, 3, 4, 3),
-                Dock = DockStyle.Right
-            };
-            brandBar.Controls.Add(lblAnonBadge);
-
-            // --- Main Split: Left (Files) / Right (LAN Chat) ---
-            SplitContainer split = new SplitContainer
-            {
-                Dock = DockStyle.Fill,
-                Orientation = Orientation.Vertical,
-                SplitterWidth = 8,
-                SplitterDistance = 640,
-                BackColor = Color.FromArgb(241, 245, 249)
-            };
-            root.Controls.Add(split, 0, 1);
-
-            TableLayoutPanel leftLayout = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                ColumnCount = 1,
-                RowCount = 2
-            };
-            leftLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 44f));
-            leftLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 56f));
-            split.Panel1.Controls.Add(leftLayout);
-
-            // --- Top-Left: Local Share Panel ---
-            Panel sharePanel = CreateCardPanel();
-            leftLayout.Controls.Add(sharePanel, 0, 0);
-
-            Panel shareHeader = new Panel { Dock = DockStyle.Top, Height = 40, Padding = new Padding(4, 4, 4, 4) };
-            sharePanel.Controls.Add(shareHeader);
-
-            Label lblShareTitle = new Label
-            {
-                Text = "本机分享（拖拽文件/文件夹到此处）",
-                AutoSize = true,
-                Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(30, 41, 59),
-                Location = new Point(4, 9)
-            };
-            shareHeader.Controls.Add(lblShareTitle);
-
-            Button btnClear = CreateFlatButton("清空", Color.FromArgb(226, 232, 240), Color.FromArgb(51, 65, 85));
-            btnClear.Dock = DockStyle.Right;
-            btnClear.Width = 60;
-            btnClear.Click += delegate
-            {
-                _server.ClearFiles();
-                RefreshShareList();
-                _discovery.BroadcastNow();
-            };
-
-            Button btnAddFolder = CreateFlatButton("+ 文件夹", Color.FromArgb(37, 99, 235), Color.White);
-            btnAddFolder.Dock = DockStyle.Right;
-            btnAddFolder.Width = 82;
-            btnAddFolder.Click += OnAddFolderClick;
-
-            Button btnAddFiles = CreateFlatButton("+ 文件", Color.FromArgb(16, 185, 129), Color.White);
-            btnAddFiles.Dock = DockStyle.Right;
-            btnAddFiles.Width = 76;
-            btnAddFiles.Click += OnAddFilesClick;
-
-            shareHeader.Controls.Add(btnClear);
-            shareHeader.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6 });
-            shareHeader.Controls.Add(btnAddFolder);
-            shareHeader.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6 });
-            shareHeader.Controls.Add(btnAddFiles);
-
-            _lblShareStatus = new Label
-            {
-                Dock = DockStyle.Bottom,
-                Height = 22,
-                Text = string.Format("未分享文件 · 服务端口: {0}", _server.Port),
-                ForeColor = Color.FromArgb(100, 116, 139),
-                TextAlign = ContentAlignment.MiddleLeft
-            };
-            sharePanel.Controls.Add(_lblShareStatus);
-
-            _lvShare = new ListView
-            {
-                Dock = DockStyle.Fill,
-                View = View.Details,
-                FullRowSelect = true,
-                GridLines = true,
-                BorderStyle = BorderStyle.FixedSingle,
-                AllowDrop = true
-            };
-            _lvShare.Columns.Add("文件名", 220);
-            _lvShare.Columns.Add("大小", 90);
-            _lvShare.Columns.Add("本地路径", 260);
-            _lvShare.DragEnter += OnShareDragEnter;
-            _lvShare.DragDrop += OnShareDragDrop;
-            _lvShare.KeyDown += OnShareKeyDown;
-            sharePanel.Controls.Add(_lvShare);
-            _lvShare.BringToFront();
-
-            // --- Bottom-Left: Remote LAN Files Panel ---
-            Panel remotePanel = CreateCardPanel();
-            leftLayout.Controls.Add(remotePanel, 0, 1);
-
-            Panel remoteHeader = new Panel { Dock = DockStyle.Top, Height = 40, Padding = new Padding(4, 4, 4, 4) };
-            remotePanel.Controls.Add(remoteHeader);
-
-            Label lblRemoteTitle = new Label
-            {
-                Text = "局域网可下载文件（双击下载）",
-                AutoSize = true,
-                Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(30, 41, 59),
-                Location = new Point(4, 9)
-            };
-            remoteHeader.Controls.Add(lblRemoteTitle);
-
-            Button btnOpenDir = CreateFlatButton("目录", Color.FromArgb(226, 232, 240), Color.FromArgb(51, 65, 85));
-            btnOpenDir.Dock = DockStyle.Right;
-            btnOpenDir.Width = 50;
-            btnOpenDir.Click += delegate
-            {
-                if (!Directory.Exists(_downloadDir)) Directory.CreateDirectory(_downloadDir);
-                Process.Start("explorer.exe", "\"" + _downloadDir + "\"");
-            };
-
-            Button btnChangeDir = CreateFlatButton("更改目录", Color.FromArgb(239, 246, 255), Color.FromArgb(37, 99, 235));
-            btnChangeDir.Dock = DockStyle.Right;
-            btnChangeDir.Width = 74;
-            btnChangeDir.Click += delegate
-            {
-                using (FolderBrowserDialog dlg = new FolderBrowserDialog())
-                {
-                    dlg.Description = "选择文件下载保存目录";
-                    dlg.SelectedPath = _downloadDir;
-                    if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(dlg.SelectedPath))
-                    {
-                        _downloadDir = dlg.SelectedPath;
-                        try
-                        {
-                            if (!Directory.Exists(_configDir)) Directory.CreateDirectory(_configDir);
-                            File.WriteAllText(Path.Combine(_configDir, "download_dir.txt"), _downloadDir);
-                        }
-                        catch { }
-                        if (!_isDownloading)
-                        {
-                            _lblSpeed.Text = string.Format("就绪 · 保存目录: {0}", _downloadDir);
-                        }
-                    }
-                }
-            };
-
-            _btnDownloadAll = CreateFlatButton("全部下载", Color.FromArgb(37, 99, 235), Color.White);
-            _btnDownloadAll.Dock = DockStyle.Right;
-            _btnDownloadAll.Width = 76;
-            _btnDownloadAll.Click += delegate { StartDownloadSelectedOrAll(true); };
-
-            _btnDownloadSelected = CreateFlatButton("下载选中", Color.FromArgb(16, 185, 129), Color.White);
-            _btnDownloadSelected.Dock = DockStyle.Right;
-            _btnDownloadSelected.Width = 76;
-            _btnDownloadSelected.Click += delegate { StartDownloadSelectedOrAll(false); };
-
-            Button btnPreview = CreateFlatButton("预览", Color.FromArgb(243, 232, 255), Color.FromArgb(126, 34, 206));
-            btnPreview.Dock = DockStyle.Right;
-            btnPreview.Width = 52;
-            btnPreview.Click += delegate { PreviewSelectedImage(); };
-
-            Button btnRefresh = CreateFlatButton("刷新", Color.FromArgb(226, 232, 240), Color.FromArgb(51, 65, 85));
-            btnRefresh.Dock = DockStyle.Right;
-            btnRefresh.Width = 50;
-            btnRefresh.Click += delegate { _discovery.SendDiscoverProbe(); };
-
-            remoteHeader.Controls.Add(btnChangeDir);
-            remoteHeader.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 4 });
-            remoteHeader.Controls.Add(btnOpenDir);
-            remoteHeader.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6 });
-            remoteHeader.Controls.Add(_btnDownloadAll);
-            remoteHeader.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6 });
-            remoteHeader.Controls.Add(_btnDownloadSelected);
-            remoteHeader.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6 });
-            remoteHeader.Controls.Add(btnPreview);
-            remoteHeader.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6 });
-            remoteHeader.Controls.Add(btnRefresh);
-
-            _lblRemoteStatus = new Label
-            {
-                Dock = DockStyle.Bottom,
-                Height = 22,
-                Text = "正在监听局域网广播 (UDP 45678)...",
-                ForeColor = Color.FromArgb(100, 116, 139),
-                TextAlign = ContentAlignment.MiddleLeft
-            };
-            remotePanel.Controls.Add(_lblRemoteStatus);
-
-            _lvRemote = new ListView
-            {
-                Dock = DockStyle.Fill,
-                View = View.Details,
-                FullRowSelect = true,
-                GridLines = true,
-                BorderStyle = BorderStyle.FixedSingle
-            };
-            _lvRemote.Columns.Add("文件名", 420);
-            _lvRemote.Columns.Add("大小", 110);
-            _lvRemote.DoubleClick += delegate
-            {
-                RemoteFileItem sel = GetFirstSelectedRemoteItem();
-                if (sel != null && Protocol.IsImageFile(sel.Name))
-                {
-                    ShowImagePreviewDialog(sel);
-                }
-                else
-                {
-                    StartDownloadSelectedOrAll(false);
-                }
-            };
-            ContextMenuStrip remoteMenu = new ContextMenuStrip();
-            ToolStripMenuItem itemPreview = new ToolStripMenuItem("预览图片", null, delegate { PreviewSelectedImage(); });
-            ToolStripMenuItem itemCopyImg = new ToolStripMenuItem("复制图片", null, delegate { CopySelectedImage(); });
-            ToolStripMenuItem itemDownload = new ToolStripMenuItem("下载选中", null, delegate { StartDownloadSelectedOrAll(false); });
-            remoteMenu.Items.Add(itemPreview);
-            remoteMenu.Items.Add(itemCopyImg);
-            remoteMenu.Items.Add(itemDownload);
-            remoteMenu.Opening += delegate(object sender, System.ComponentModel.CancelEventArgs e)
-            {
-                RemoteFileItem sel = GetFirstSelectedRemoteItem();
-                if (sel == null)
-                {
-                    e.Cancel = true;
-                    return;
-                }
-                bool isImg = Protocol.IsImageFile(sel.Name);
-                itemPreview.Visible = isImg;
-                itemCopyImg.Visible = isImg;
-            };
-            _lvRemote.ContextMenuStrip = remoteMenu;
-            remotePanel.Controls.Add(_lvRemote);
-            _lvRemote.BringToFront();
-
-            // --- Right: LAN Chat Panel ---
-            Panel chatPanel = CreateCardPanel();
-            split.Panel2.Controls.Add(chatPanel);
-
-            Panel chatHeader = new Panel { Dock = DockStyle.Top, Height = 40, Padding = new Padding(4, 4, 4, 4) };
-            chatPanel.Controls.Add(chatHeader);
-
-            Label lblChatTitle = new Label
-            {
-                Text = "局域网聊天",
-                AutoSize = true,
-                Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(30, 41, 59),
-                Location = new Point(4, 9)
-            };
-            chatHeader.Controls.Add(lblChatTitle);
-
-            _lblOnlinePeers = new Label
-            {
-                Text = "在线节点: 0",
-                AutoSize = true,
-                Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(5, 150, 105),
-                BackColor = Color.FromArgb(236, 253, 245),
-                Padding = new Padding(6, 4, 6, 4),
-                Dock = DockStyle.Right
-            };
-            chatHeader.Controls.Add(_lblOnlinePeers);
-
-            Panel nickBar = new Panel { Dock = DockStyle.Top, Height = 32, Padding = new Padding(4, 2, 4, 4) };
-            chatPanel.Controls.Add(nickBar);
-
-            Label lblNick = new Label
-            {
-                Text = "昵称:",
-                AutoSize = true,
-                ForeColor = Color.FromArgb(71, 85, 105),
-                Location = new Point(4, 6)
-            };
-            nickBar.Controls.Add(lblNick);
-
-            string defaultNick = "匿名-" + (_discovery.NodeId.Length >= 4 ? _discovery.NodeId.Substring(0, 4) : _discovery.NodeId);
-            _txtNickname = new TextBox
-            {
-                Text = defaultNick,
-                BorderStyle = BorderStyle.FixedSingle,
-                Location = new Point(48, 3),
-                Width = Math.Max(140, nickBar.ClientSize.Width - 54),
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
-            };
-            nickBar.Controls.Add(_txtNickname);
-
-            TableLayoutPanel chatInputBar = new TableLayoutPanel
-            {
-                Dock = DockStyle.Bottom,
-                Height = 38,
-                Padding = new Padding(0, 6, 0, 0),
-                ColumnCount = 2,
-                RowCount = 1,
-                Margin = new Padding(0)
-            };
-            chatInputBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            chatInputBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 76f));
-            chatInputBar.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-            chatPanel.Controls.Add(chatInputBar);
-
-            BorderPanel chatInputBox = new BorderPanel(Color.FromArgb(203, 213, 225))
-            {
-                Dock = DockStyle.Fill,
-                BackColor = Color.White,
-                Padding = new Padding(6, 5, 6, 3),
-                Margin = new Padding(0, 0, 6, 0)
-            };
-            chatInputBar.Controls.Add(chatInputBox, 0, 0);
-
-            _txtChatInput = new TextBox
-            {
-                Dock = DockStyle.Fill,
-                BorderStyle = BorderStyle.None,
-                BackColor = Color.White
-            };
-            _txtChatInput.KeyDown += delegate(object sender, KeyEventArgs e)
-            {
-                if (e.KeyCode == Keys.Enter && !e.Shift)
-                {
-                    e.SuppressKeyPress = true;
-                    SendChatFromUi();
-                }
-            };
-            chatInputBox.Controls.Add(_txtChatInput);
-
-            _btnSendChat = CreateFlatButton("发送", Color.FromArgb(37, 99, 235), Color.White);
-            _btnSendChat.Dock = DockStyle.Fill;
-            _btnSendChat.Margin = new Padding(0);
-            _btnSendChat.Click += delegate { SendChatFromUi(); };
-            chatInputBar.Controls.Add(_btnSendChat, 1, 0);
-
-            _lblChatStatus = new Label
-            {
-                Dock = DockStyle.Bottom,
-                Height = 20,
-                AutoEllipsis = true,
-                Text = "共 0 条 · 在线节点自动同步记录",
-                Font = new Font("Microsoft YaHei UI", 8f),
-                ForeColor = Color.FromArgb(100, 116, 139),
-                TextAlign = ContentAlignment.MiddleLeft
-            };
-            chatPanel.Controls.Add(_lblChatStatus);
-
-            _rtbChat = new RichTextBox
-            {
-                Dock = DockStyle.Fill,
-                ReadOnly = true,
-                BorderStyle = BorderStyle.FixedSingle,
-                BackColor = Color.FromArgb(248, 250, 252),
-                Font = new Font("Microsoft YaHei UI", 9.5f),
-                WordWrap = true,
-                DetectUrls = true
-            };
-            int lastRightClickChar = -1;
-            _rtbChat.MouseDown += delegate(object sender, MouseEventArgs e)
-            {
-                if (e.Button == MouseButtons.Right)
-                {
-                    if (_rtbChat.TextLength == 0)
-                    {
-                        lastRightClickChar = -1;
-                        return;
-                    }
-                    Point pt = e.Location;
-                    int lastIdx = Math.Max(0, _rtbChat.TextLength - 1);
-                    Point lastPos = _rtbChat.GetPositionFromCharIndex(lastIdx);
-                    int lineHeight = (int)Math.Ceiling(_rtbChat.Font.GetHeight()) + 4;
-                    if (pt.Y > lastPos.Y + lineHeight)
-                    {
-                        lastRightClickChar = -1;
-                    }
-                    else
-                    {
-                        int ch = _rtbChat.GetCharIndexFromPosition(pt);
-                        int lineIdx = _rtbChat.GetLineFromCharIndex(ch);
-                        if (lineIdx >= 0 && lineIdx < _rtbChat.Lines.Length && !string.IsNullOrEmpty(_rtbChat.Lines[lineIdx]))
-                        {
-                            lastRightClickChar = ch;
-                        }
-                        else
-                        {
-                            lastRightClickChar = -1;
-                        }
-                    }
-                }
-            };
-            _rtbChat.LinkClicked += delegate(object sender, LinkClickedEventArgs e)
-            {
-                try { Process.Start(e.LinkText); } catch { }
-            };
-
-            ContextMenuStrip chatMenu = new ContextMenuStrip();
-            ToolStripMenuItem itemCopySel = new ToolStripMenuItem("复制选中文本", null, delegate
-            {
-                BeginInvoke(new Action(delegate
-                {
-                    CopyFromRichTextBox(copyAll: false, fallbackCharIndex: -1);
-                }));
-            });
-            ToolStripMenuItem itemCopyLine = new ToolStripMenuItem("复制消息内容", null, delegate
-            {
-                int targetChar = lastRightClickChar;
-                BeginInvoke(new Action(delegate
-                {
-                    CopyFromRichTextBox(copyAll: false, fallbackCharIndex: targetChar);
-                }));
-            });
-            ToolStripMenuItem itemCopyAll = new ToolStripMenuItem("复制全部聊天记录", null, delegate
-            {
-                BeginInvoke(new Action(delegate
-                {
-                    CopyFromRichTextBox(copyAll: true, fallbackCharIndex: -1);
-                }));
-            });
-            chatMenu.Items.Add(itemCopySel);
-            chatMenu.Items.Add(itemCopyLine);
-            chatMenu.Items.Add(itemCopyAll);
-            chatMenu.Opening += delegate(object sender, System.ComponentModel.CancelEventArgs e)
-            {
-                if (_rtbChat.TextLength == 0)
-                {
-                    e.Cancel = true;
-                    return;
-                }
-                bool hasSel = _rtbChat.SelectionLength > 0;
-                itemCopySel.Visible = hasSel;
-                itemCopyLine.Visible = !hasSel && lastRightClickChar >= 0;
-                itemCopyAll.Visible = true;
-            };
-            _rtbChat.ContextMenuStrip = chatMenu;
-            chatPanel.Controls.Add(_rtbChat);
-            _rtbChat.BringToFront();
-
-            // --- Bottom: Speed & Progress Bar ---
-            Panel bottomPanel = CreateCardPanel();
-            bottomPanel.Padding = new Padding(10, 8, 10, 8);
-            root.Controls.Add(bottomPanel, 0, 2);
-
-            _btnCancelDownload = CreateFlatButton("取消", Color.FromArgb(239, 68, 68), Color.White);
-            _btnCancelDownload.Dock = DockStyle.Right;
-            _btnCancelDownload.Width = 70;
-            _btnCancelDownload.Visible = false;
-            _btnCancelDownload.Click += delegate
-            {
-                if (_downloadCts != null) _downloadCts.Cancel();
-            };
-            bottomPanel.Controls.Add(_btnCancelDownload);
-
-            _lblSpeed = new Label
-            {
-                Dock = DockStyle.Top,
-                Height = 20,
-                Text = string.Format("就绪 · 保存目录: {0}", _downloadDir),
-                ForeColor = Color.FromArgb(51, 65, 85),
-                Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold)
-            };
-            bottomPanel.Controls.Add(_lblSpeed);
-
-            _progressBar = new ProgressBar
-            {
-                Dock = DockStyle.Bottom,
-                Height = 14,
-                Minimum = 0,
-                Maximum = 1000,
-                Value = 0
-            };
-            bottomPanel.Controls.Add(_progressBar);
-        }
-
-        private void CopyFromRichTextBox(bool copyAll, int fallbackCharIndex)
-        {
-            if (IsDisposed || _rtbChat == null || _rtbChat.TextLength == 0) return;
-
-            int oldStart = _rtbChat.SelectionStart;
-            int oldLen = _rtbChat.SelectionLength;
             try
             {
-                if (copyAll)
-                {
-                    _rtbChat.SelectAll();
-                }
-                else if (_rtbChat.SelectionLength == 0 && fallbackCharIndex >= 0)
-                {
-                    bool matched = false;
-                    for (int i = 0; i < _chatBodySpans.Count; i++)
-                    {
-                        ChatBodySpan span = _chatBodySpans[i];
-                        if (fallbackCharIndex >= span.TotalStart && fallbackCharIndex <= span.TotalEnd && span.BodyLength > 0)
-                        {
-                            _rtbChat.Select(span.BodyStart, span.BodyLength);
-                            matched = true;
-                            break;
-                        }
-                    }
-                    if (!matched && _rtbChat.Lines.Length > 0)
-                    {
-                        int lineIdx = _rtbChat.GetLineFromCharIndex(fallbackCharIndex);
-                        if (lineIdx >= 0 && lineIdx < _rtbChat.Lines.Length)
-                        {
-                            int lineStart = _rtbChat.GetFirstCharIndexFromLine(lineIdx);
-                            int lineLen = _rtbChat.Lines[lineIdx].Length;
-                            if (lineStart >= 0 && lineLen > 0)
-                            {
-                                _rtbChat.Select(lineStart, lineLen);
-                            }
-                        }
-                    }
-                }
+                int dark = 1;
+                DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int));
+            }
+            catch { }
 
-                if (_rtbChat.SelectionLength > 0)
-                {
-                    int copiedLen = _rtbChat.SelectionLength;
-                    _rtbChat.Copy();
-                    _lblChatStatus.Text = string.Format("已复制 {0} 个字符到剪贴板", copiedLen);
-                }
+            _webView = new WebView2
+            {
+                Dock = DockStyle.Fill,
+                DefaultBackgroundColor = Color.FromArgb(7, 11, 20)
+            };
+            Controls.Add(_webView);
+
+            InitWebViewAsync();
+        }
+
+        private async void InitWebViewAsync()
+        {
+            try
+            {
+                string userData = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "LanShare",
+                    "WebView2Cache");
+                Directory.CreateDirectory(userData);
+
+                CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, userData);
+                await _webView.EnsureCoreWebView2Async(env);
+
+                CoreWebView2 core = _webView.CoreWebView2;
+                core.Settings.AreDefaultContextMenusEnabled = false;
+                core.Settings.AreDevToolsEnabled = false;
+                core.Settings.IsStatusBarEnabled = false;
+                core.Settings.IsZoomControlEnabled = false;
+                core.WebMessageReceived += OnWebMessageReceived;
+
+                _webView.NavigateToString(WebUiHtml.GetHtml());
             }
             catch (Exception ex)
             {
-                _lblChatStatus.Text = "复制失败: " + ex.Message;
+                MessageBox.Show(
+                    this,
+                    "无法初始化 Edge WebView2 运行时，请确认系统已安装 Microsoft Edge WebView2。\n\n" + ex.Message,
+                    "初始化失败",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
             }
-            finally
+        }
+
+        private void PostToWeb(object payload)
+        {
+            if (!_webReady || IsDisposed || _webView == null || _webView.CoreWebView2 == null) return;
+            try
             {
-                if (copyAll || oldLen == 0)
+                string json = _json.Serialize(payload);
+                _webView.CoreWebView2.PostWebMessageAsJson(json);
+            }
+            catch { }
+        }
+
+        private void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            try
+            {
+                Dictionary<string, object> msg = _json.Deserialize<Dictionary<string, object>>(e.WebMessageAsJson);
+                if (msg == null || !msg.ContainsKey("action")) return;
+                string action = Convert.ToString(msg["action"]);
+
+                switch (action)
                 {
-                    _rtbChat.Select(oldStart, oldLen);
+                    case "ready":
+                        _webReady = true;
+                        PushInitState();
+                        break;
+                    case "pickFiles":
+                        PickFiles();
+                        break;
+                    case "pickFolder":
+                        PickFolder();
+                        break;
+                    case "clearShare":
+                        _server.ClearFiles();
+                        PushShared();
+                        _discovery.BroadcastNow();
+                        break;
+                    case "removeShare":
+                        if (msg.ContainsKey("fid"))
+                        {
+                            _server.RemoveByFid(Convert.ToString(msg["fid"]));
+                            PushShared();
+                            _discovery.BroadcastNow();
+                        }
+                        break;
+                    case "dropFiles":
+                        HandleDropFiles(e);
+                        break;
+                    case "pasteClipboard":
+                        HandlePasteClipboard();
+                        break;
+                    case "refreshDiscovery":
+                        _discovery.SendDiscoverProbe();
+                        PostToWeb(new { type = "toast", text = "已发送局域网探测脉冲" });
+                        break;
+                    case "pickDownloadDir":
+                        PickDownloadDir();
+                        break;
+                    case "openDownloadDir":
+                        if (Directory.Exists(_downloadDir))
+                        {
+                            Process.Start("explorer.exe", _downloadDir);
+                        }
+                        break;
+                    case "downloadOne":
+                        DownloadSingle(msg);
+                        break;
+                    case "downloadAll":
+                        if (!_isDownloading && _remoteItems.Count > 0)
+                        {
+                            StartDownloadQueue(new List<RemoteFileItem>(_remoteItems));
+                        }
+                        break;
+                    case "cancelDownload":
+                        if (_downloadCts != null) _downloadCts.Cancel();
+                        break;
+                    case "copyImage":
+                        CopyRemoteImage(msg);
+                        break;
+                    case "sendChat":
+                        SendChat(msg);
+                        break;
+                    case "copyText":
+                        if (msg.ContainsKey("text"))
+                        {
+                            string txt = Convert.ToString(msg["text"]) ?? string.Empty;
+                            if (!string.IsNullOrEmpty(txt))
+                            {
+                                Clipboard.SetText(txt);
+                            }
+                        }
+                        break;
                 }
             }
+            catch { }
         }
 
-        private sealed class BorderPanel : Panel
+        private void PushInitState()
         {
-            private readonly Color _borderColor;
-
-            public BorderPanel(Color borderColor)
+            string defaultNick = "匿名-" + (_discovery.NodeId.Length >= 4 ? _discovery.NodeId.Substring(0, 4) : _discovery.NodeId);
+            PostToWeb(new
             {
-                _borderColor = borderColor;
-                SetStyle(
-                    ControlStyles.ResizeRedraw |
-                    ControlStyles.OptimizedDoubleBuffer |
-                    ControlStyles.AllPaintingInWmPaint |
-                    ControlStyles.UserPaint,
-                    true);
-            }
-
-            protected override void OnPaint(PaintEventArgs e)
-            {
-                base.OnPaint(e);
-                using (Pen pen = new Pen(_borderColor, 1f))
-                {
-                    e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
-                }
-            }
+                type = "init",
+                nodeId = _discovery.NodeId,
+                defaultNick = defaultNick,
+                port = _server.Port,
+                dirShort = Path.GetFileName(_downloadDir) ?? _downloadDir,
+                peerCount = _peerCount,
+                shared = BuildSharedDto(),
+                remote = BuildRemoteDto(),
+                chat = BuildChatDto(_chatMessages)
+            });
         }
 
-        private static Panel CreateCardPanel()
-        {
-            BorderPanel p = new BorderPanel(Color.FromArgb(226, 232, 240));
-            p.Dock = DockStyle.Fill;
-            p.BackColor = Color.White;
-            p.Padding = new Padding(12);
-            p.Margin = new Padding(0, 0, 0, 8);
-            return p;
-        }
-
-        private static Button CreateFlatButton(string text, Color back, Color fore)
-        {
-            Button b = new Button();
-            b.Text = text;
-            b.BackColor = back;
-            b.ForeColor = fore;
-            b.FlatStyle = FlatStyle.Flat;
-            b.FlatAppearance.BorderSize = 0;
-            b.Cursor = Cursors.Hand;
-            b.Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold);
-            return b;
-        }
-
-        private void OnAddFilesClick(object sender, EventArgs e)
-        {
-            using (OpenFileDialog dlg = new OpenFileDialog())
-            {
-                dlg.Multiselect = true;
-                dlg.Title = "选择要局域网分享的文件";
-                if (dlg.ShowDialog(this) == DialogResult.OK)
-                {
-                    _server.AddFiles(dlg.FileNames);
-                    RefreshShareList();
-                    _discovery.BroadcastNow();
-                }
-            }
-        }
-
-        private void OnAddFolderClick(object sender, EventArgs e)
-        {
-            using (FolderBrowserDialog dlg = new FolderBrowserDialog())
-            {
-                dlg.Description = "选择要局域网分享的文件夹";
-                if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(dlg.SelectedPath))
-                {
-                    _server.AddFiles(new[] { dlg.SelectedPath });
-                    RefreshShareList();
-                    _discovery.BroadcastNow();
-                }
-            }
-        }
-
-        private void OnShareDragEnter(object sender, DragEventArgs e)
-        {
-            if (e.Data.GetDataPresent(DataFormats.FileDrop))
-            {
-                e.Effect = DragDropEffects.Copy;
-            }
-        }
-
-        private void OnShareDragDrop(object sender, DragEventArgs e)
-        {
-            string[] paths = e.Data.GetData(DataFormats.FileDrop) as string[];
-            if (paths != null && paths.Length > 0)
-            {
-                _server.AddFiles(paths);
-                RefreshShareList();
-                _discovery.BroadcastNow();
-            }
-        }
-
-        private void OnShareKeyDown(object sender, KeyEventArgs e)
-        {
-            if (e.KeyCode == Keys.Delete && _lvShare.SelectedItems.Count > 0)
-            {
-                foreach (ListViewItem item in _lvShare.SelectedItems)
-                {
-                    string fid = item.Tag as string;
-                    if (!string.IsNullOrEmpty(fid)) _server.RemoveByFid(fid);
-                }
-                RefreshShareList();
-                _discovery.BroadcastNow();
-            }
-        }
-
-        private void RefreshShareList()
+        private object[] BuildSharedDto()
         {
             List<SharedFileEntry> files = _server.GetSharedFilesSnapshot();
-            _lvShare.BeginUpdate();
-            _lvShare.Items.Clear();
-            long totalSize = 0;
+            object[] arr = new object[files.Count];
             for (int i = 0; i < files.Count; i++)
             {
                 SharedFileEntry f = files[i];
-                totalSize += f.Size;
-                ListViewItem lvi = new ListViewItem(f.Name);
-                lvi.SubItems.Add(Protocol.FormatSize(f.Size));
-                lvi.SubItems.Add(f.FullPath);
-                lvi.Tag = f.Fid;
-                _lvShare.Items.Add(lvi);
+                arr[i] = new
+                {
+                    fid = f.Fid,
+                    name = f.Name,
+                    path = f.FullPath,
+                    sizeText = Protocol.FormatSize(f.Size)
+                };
             }
-            _lvShare.EndUpdate();
-
-            _lblShareStatus.Text = files.Count == 0
-                ? string.Format("未分享文件 · 服务端口: {0}", _server.Port)
-                : string.Format("正在匿名分享 {0} 个文件 (共 {1}) · 服务端口: {2}",
-                    files.Count, Protocol.FormatSize(totalSize), _server.Port);
+            return arr;
         }
 
-        private void OnRemoteFilesUpdated(List<RemoteFileItem> items)
+        private object[] BuildRemoteDto()
         {
-            if (IsDisposed) return;
-            if (InvokeRequired)
-            {
-                try { BeginInvoke(new Action<List<RemoteFileItem>>(OnRemoteFilesUpdated), items); }
-                catch { }
-                return;
-            }
-
-            _remoteItems = items ?? new List<RemoteFileItem>();
-            _lvRemote.BeginUpdate();
-            _lvRemote.Items.Clear();
-            long totalSize = 0;
+            object[] arr = new object[_remoteItems.Count];
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             for (int i = 0; i < _remoteItems.Count; i++)
             {
-                RemoteFileItem item = _remoteItems[i];
-                totalSize += item.Size;
-                ListViewItem lvi = new ListViewItem(item.Name);
-                lvi.SubItems.Add(Protocol.FormatSize(item.Size));
-                lvi.Tag = item;
-                _lvRemote.Items.Add(lvi);
+                RemoteFileItem r = _remoteItems[i];
+                long ts;
+                if (!_remoteFirstSeen.TryGetValue(r.UniqueKey, out ts))
+                {
+                    ts = now + i;
+                    _remoteFirstSeen[r.UniqueKey] = ts;
+                }
+                arr[i] = new
+                {
+                    fid = r.Fid,
+                    ip = r.Ip,
+                    port = r.Port,
+                    name = r.Name,
+                    sizeText = Protocol.FormatSize(r.Size),
+                    ts = ts
+                };
             }
-            _lvRemote.EndUpdate();
-
-            _lblRemoteStatus.Text = _remoteItems.Count == 0
-                ? "暂未发现局域网分享文件 (确保设备在同一局域网/Wi-Fi)"
-                : string.Format("发现 {0} 个可下载文件 (共 {1})", _remoteItems.Count, Protocol.FormatSize(totalSize));
+            return arr;
         }
 
-        private async void StartDownloadSelectedOrAll(bool all)
+        private object[] BuildChatDto(List<ChatMessage> list)
         {
-            if (_isDownloading) return;
-
-            List<RemoteFileItem> queue = new List<RemoteFileItem>();
-            if (all)
+            object[] arr = new object[list.Count];
+            for (int i = 0; i < list.Count; i++)
             {
-                queue.AddRange(_remoteItems);
-            }
-            else
-            {
-                foreach (ListViewItem lvi in _lvRemote.SelectedItems)
+                ChatMessage m = list[i];
+                arr[i] = new
                 {
-                    RemoteFileItem item = lvi.Tag as RemoteFileItem;
-                    if (item != null) queue.Add(item);
+                    id = m.Id,
+                    senderId = m.SenderId,
+                    senderName = m.SenderName,
+                    text = m.Text,
+                    ts = m.Ts
+                };
+            }
+            return arr;
+        }
+
+        private void PushShared()
+        {
+            PostToWeb(new { type = "shared", items = BuildSharedDto() });
+        }
+
+        private void PickFiles()
+        {
+            using (OpenFileDialog ofd = new OpenFileDialog())
+            {
+                ofd.Multiselect = true;
+                ofd.Title = "选择要匿名广播的文件";
+                if (ofd.ShowDialog(this) == DialogResult.OK && ofd.FileNames.Length > 0)
+                {
+                    _server.AddFiles(ofd.FileNames);
+                    PushShared();
+                    _discovery.BroadcastNow();
                 }
             }
+        }
 
-            if (queue.Count == 0)
+        private void PickFolder()
+        {
+            using (FolderBrowserDialog fbd = new FolderBrowserDialog())
             {
-                MessageBox.Show(this, "请先选择要下载的文件。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
+                fbd.Description = "选择要匿名广播的文件夹";
+                if (fbd.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(fbd.SelectedPath))
+                {
+                    _server.AddFiles(new[] { fbd.SelectedPath });
+                    PushShared();
+                    _discovery.BroadcastNow();
+                }
             }
+        }
 
+        private void PickDownloadDir()
+        {
+            using (FolderBrowserDialog fbd = new FolderBrowserDialog())
+            {
+                fbd.Description = "选择下载保存目录";
+                fbd.SelectedPath = _downloadDir;
+                if (fbd.ShowDialog(this) == DialogResult.OK && Directory.Exists(fbd.SelectedPath))
+                {
+                    _downloadDir = fbd.SelectedPath;
+                    PostToWeb(new
+                    {
+                        type = "dir",
+                        dirShort = Path.GetFileName(_downloadDir) ?? _downloadDir
+                    });
+                    PostToWeb(new
+                    {
+                        type = "progress",
+                        text = "保存目录已切换至: " + _downloadDir,
+                        speedText = "0.0 MB/s",
+                        pct = 0,
+                        mbps = 0.0,
+                        active = false
+                    });
+                }
+            }
+        }
+
+        private void HandleDropFiles(CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            if (e.AdditionalObjects == null || e.AdditionalObjects.Count == 0) return;
+            List<string> paths = new List<string>();
+            foreach (object obj in e.AdditionalObjects)
+            {
+                CoreWebView2File file = obj as CoreWebView2File;
+                if (file != null && !string.IsNullOrEmpty(file.Path))
+                {
+                    paths.Add(file.Path);
+                }
+            }
+            if (paths.Count > 0)
+            {
+                _server.AddFiles(paths.ToArray());
+                PushShared();
+                _discovery.BroadcastNow();
+                PostToWeb(new { type = "toast", text = string.Format("已广播 {0} 个项目", paths.Count) });
+            }
+        }
+
+        private void HandlePasteClipboard()
+        {
+            try
+            {
+                if (Clipboard.ContainsFileDropList())
+                {
+                    StringCollection sc = Clipboard.GetFileDropList();
+                    List<string> paths = new List<string>();
+                    foreach (string s in sc)
+                    {
+                        if (!string.IsNullOrEmpty(s)) paths.Add(s);
+                    }
+                    if (paths.Count > 0)
+                    {
+                        _server.AddFiles(paths.ToArray());
+                        PushShared();
+                        _discovery.BroadcastNow();
+                        PostToWeb(new { type = "toast", text = string.Format("已粘贴广播 {0} 个文件", paths.Count) });
+                        return;
+                    }
+                }
+                if (Clipboard.ContainsImage())
+                {
+                    using (Image img = Clipboard.GetImage())
+                    {
+                        if (img != null)
+                        {
+                            string tmpDir = Path.Combine(Path.GetTempPath(), "LanSharePaste");
+                            Directory.CreateDirectory(tmpDir);
+                            string fn = string.Format("Paste_{0}.png", DateTime.Now.ToString("yyyyMMdd_HHmmss"));
+                            string full = Path.Combine(tmpDir, fn);
+                            img.Save(full, ImageFormat.Png);
+                            _server.AddFiles(new[] { full });
+                            PushShared();
+                            _discovery.BroadcastNow();
+                            PostToWeb(new { type = "toast", text = "已将剪贴板截图加入广播: " + fn });
+                            return;
+                        }
+                    }
+                }
+                PostToWeb(new { type = "toast", text = "剪贴板中没有文件或图片" });
+            }
+            catch (Exception ex)
+            {
+                PostToWeb(new { type = "toast", text = "粘贴失败: " + ex.Message });
+            }
+        }
+
+        private RemoteFileItem FindRemoteItem(Dictionary<string, object> msg)
+        {
+            string fid = msg.ContainsKey("fid") ? Convert.ToString(msg["fid"]) : string.Empty;
+            string ip = msg.ContainsKey("ip") ? Convert.ToString(msg["ip"]) : string.Empty;
+            int port = msg.ContainsKey("port") ? Convert.ToInt32(msg["port"]) : 0;
+            for (int i = 0; i < _remoteItems.Count; i++)
+            {
+                RemoteFileItem r = _remoteItems[i];
+                if (r.Fid == fid && r.Ip == ip && r.Port == port) return r;
+            }
+            return null;
+        }
+
+        private void DownloadSingle(Dictionary<string, object> msg)
+        {
+            if (_isDownloading) return;
+            RemoteFileItem target = FindRemoteItem(msg);
+            if (target != null)
+            {
+                StartDownloadQueue(new List<RemoteFileItem> { target });
+            }
+        }
+
+        private async void StartDownloadQueue(List<RemoteFileItem> queue)
+        {
+            if (_isDownloading || queue.Count == 0) return;
             _isDownloading = true;
-            _btnDownloadSelected.Enabled = false;
-            _btnDownloadAll.Enabled = false;
-            _btnCancelDownload.Visible = true;
             _downloadCts = new CancellationTokenSource();
             CancellationToken ct = _downloadCts.Token;
 
@@ -879,7 +540,7 @@ namespace LanFlashShare
                     int index = i + 1;
                     int totalCount = queue.Count;
 
-                    string savedPath = await MultiDownloader.DownloadFileAsync(
+                    await MultiDownloader.DownloadFileAsync(
                         item,
                         _downloadDir,
                         delegate(long done, long total, double speed)
@@ -889,17 +550,18 @@ namespace LanFlashShare
                             {
                                 BeginInvoke(new Action(delegate
                                 {
-                                    if (IsDisposed) return;
-                                    int pct = total > 0 ? (int)Math.Min(1000, (done * 1000L) / total) : 1000;
-                                    _progressBar.Value = pct;
-                                    _lblSpeed.Text = string.Format(
-                                        "[{0}/{1}] {2} — {3} / {4} ({5})",
-                                        index,
-                                        totalCount,
-                                        item.Name,
-                                        Protocol.FormatSize(done),
-                                        Protocol.FormatSize(total),
-                                        Protocol.FormatSpeed(speed));
+                                    int pct = total > 0 ? (int)Math.Min(100, (done * 100L) / total) : 100;
+                                    double mbps = speed / (1024.0 * 1024.0);
+                                    PostToWeb(new
+                                    {
+                                        type = "progress",
+                                        text = string.Format("[{0}/{1}] {2} — {3} / {4}",
+                                            index, totalCount, item.Name, Protocol.FormatSize(done), Protocol.FormatSize(total)),
+                                        speedText = Protocol.FormatSpeed(speed),
+                                        pct = pct,
+                                        mbps = mbps,
+                                        active = true
+                                    });
                                 }));
                             }
                             catch { }
@@ -907,25 +569,44 @@ namespace LanFlashShare
                         ct);
                 }
 
-                _progressBar.Value = 1000;
-                _lblSpeed.Text = string.Format("下载完成！已保存至: {0}", _downloadDir);
+                PostToWeb(new
+                {
+                    type = "progress",
+                    text = "下载完成 · 已保存至 " + _downloadDir,
+                    speedText = "0.0 MB/s",
+                    pct = 100,
+                    mbps = 0.0,
+                    active = false
+                });
+                PostToWeb(new { type = "toast", text = "下载完成！" });
             }
             catch (OperationCanceledException)
             {
-                _progressBar.Value = 0;
-                _lblSpeed.Text = "下载已取消";
+                PostToWeb(new
+                {
+                    type = "progress",
+                    text = "下载已取消",
+                    speedText = "0.0 MB/s",
+                    pct = 0,
+                    mbps = 0.0,
+                    active = false
+                });
             }
             catch (Exception ex)
             {
-                _progressBar.Value = 0;
-                _lblSpeed.Text = "下载失败: " + ex.Message;
+                PostToWeb(new
+                {
+                    type = "progress",
+                    text = "下载失败: " + ex.Message,
+                    speedText = "0.0 MB/s",
+                    pct = 0,
+                    mbps = 0.0,
+                    active = false
+                });
             }
             finally
             {
                 _isDownloading = false;
-                _btnDownloadSelected.Enabled = true;
-                _btnDownloadAll.Enabled = true;
-                _btnCancelDownload.Visible = false;
                 if (_downloadCts != null)
                 {
                     _downloadCts.Dispose();
@@ -934,124 +615,22 @@ namespace LanFlashShare
             }
         }
 
-        private async void SendChatFromUi()
+        private async void CopyRemoteImage(Dictionary<string, object> msg)
         {
-            string text = _txtChatInput.Text;
-            if (string.IsNullOrWhiteSpace(text)) return;
-            _txtChatInput.Clear();
-            string nick = _txtNickname.Text;
+            RemoteFileItem item = FindRemoteItem(msg);
+            if (item == null || !Protocol.IsImageFile(item.Name)) return;
+            PostToWeb(new { type = "toast", text = "正在加载图片到剪贴板..." });
             try
             {
-                await _discovery.SendChatMessageAsync(nick, text);
-            }
-            catch
-            {
-                // Ignore transient send error; anti-entropy syncs if needed
-            }
-        }
-
-        private void OnPeerCountUpdated(int count)
-        {
-            if (IsDisposed) return;
-            if (InvokeRequired)
-            {
-                try { BeginInvoke(new Action<int>(OnPeerCountUpdated), count); }
-                catch { }
-                return;
-            }
-            _lblOnlinePeers.Text = string.Format("在线节点: {0}", count);
-        }
-
-        private void OnChatMessagesChanged(List<ChatMessage> messages)
-        {
-            if (IsDisposed) return;
-            if (InvokeRequired)
-            {
-                try { BeginInvoke(new Action<List<ChatMessage>>(OnChatMessagesChanged), messages); }
-                catch { }
-                return;
-            }
-
-            List<ChatMessage> list = messages ?? new List<ChatMessage>();
-            _rtbChat.Clear();
-            _chatBodySpans.Clear();
-            for (int i = 0; i < list.Count; i++)
-            {
-                ChatMessage m = list[i];
-                bool isSelf = m.SenderId == _discovery.NodeId;
-                DateTime localTime = DateTimeOffset.FromUnixTimeMilliseconds(m.Ts).LocalDateTime;
-                string timeStr = localTime.ToString("HH:mm:ss");
-
-                int totalStart = _rtbChat.TextLength;
-                _rtbChat.SelectionStart = _rtbChat.TextLength;
-                _rtbChat.SelectionLength = 0;
-                _rtbChat.SelectionColor = isSelf ? Color.FromArgb(5, 150, 105) : Color.FromArgb(37, 99, 235);
-                _rtbChat.SelectionFont = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold);
-                _rtbChat.AppendText(string.Format("[{0}] {1}", timeStr, m.SenderName ?? "匿名"));
-                if (isSelf) _rtbChat.AppendText(" (我)");
-
-                _rtbChat.SelectionColor = Color.FromArgb(30, 41, 59);
-                _rtbChat.SelectionFont = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
-                _rtbChat.AppendText(": ");
-                int bodyStart = _rtbChat.TextLength;
-                string bodyText = m.Text ?? string.Empty;
-                _rtbChat.AppendText(bodyText);
-                int bodyLength = _rtbChat.TextLength - bodyStart;
-                _rtbChat.AppendText(Environment.NewLine);
-                int totalEnd = Math.Max(totalStart, _rtbChat.TextLength - 1);
-
-                _chatBodySpans.Add(new ChatBodySpan
-                {
-                    TotalStart = totalStart,
-                    TotalEnd = totalEnd,
-                    BodyStart = bodyStart,
-                    BodyLength = bodyLength
-                });
-            }
-            _rtbChat.SelectionStart = _rtbChat.TextLength;
-            _rtbChat.ScrollToCaret();
-
-            _lblChatStatus.Text = string.Format("共 {0} 条 · 在线节点自动同步记录", list.Count);
-        }
-
-        private RemoteFileItem GetFirstSelectedRemoteItem()
-        {
-            if (_lvRemote.SelectedItems.Count == 0) return null;
-            return _lvRemote.SelectedItems[0].Tag as RemoteFileItem;
-        }
-
-        private void PreviewSelectedImage()
-        {
-            RemoteFileItem sel = GetFirstSelectedRemoteItem();
-            if (sel == null)
-            {
-                MessageBox.Show(this, "请先在列表中选中一张图片。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-            if (!Protocol.IsImageFile(sel.Name))
-            {
-                MessageBox.Show(this, "该文件不是常见图片格式（支持 jpg/png/gif/bmp）。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-            ShowImagePreviewDialog(sel);
-        }
-
-        private async void CopySelectedImage()
-        {
-            RemoteFileItem sel = GetFirstSelectedRemoteItem();
-            if (sel == null || !Protocol.IsImageFile(sel.Name)) return;
-            _lblSpeed.Text = "正在加载图片到剪贴板: " + sel.Name;
-            try
-            {
-                using (Image img = await FetchRemoteImageAsync(sel))
+                using (Image img = await FetchRemoteImageAsync(item))
                 {
                     Clipboard.SetDataObject(new Bitmap(img), true, 10, 50);
-                    _lblSpeed.Text = "已复制图片到剪贴板: " + sel.Name;
+                    PostToWeb(new { type = "toast", text = "已复制图片到剪贴板: " + item.Name });
                 }
             }
             catch (Exception ex)
             {
-                _lblSpeed.Text = "复制图片失败: " + ex.Message;
+                PostToWeb(new { type = "toast", text = "复制图片失败: " + ex.Message });
             }
         }
 
@@ -1079,106 +658,60 @@ namespace LanFlashShare
             });
         }
 
-        private async void ShowImagePreviewDialog(RemoteFileItem item)
+        private async void SendChat(Dictionary<string, object> msg)
         {
-            Form dlg = new Form();
-            dlg.Text = "图片预览 - " + item.Name;
-            dlg.Size = new Size(820, 620);
-            dlg.MinimumSize = new Size(480, 360);
-            dlg.StartPosition = FormStartPosition.CenterParent;
-            dlg.BackColor = Color.FromArgb(241, 245, 249);
-            if (Icon != null) dlg.Icon = Icon;
-
-            Panel topBar = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = Color.White, Padding = new Padding(12, 8, 12, 8) };
-            Label lblInfo = new Label
-            {
-                Text = string.Format("正在加载 {0} ({1})...", item.Name, Protocol.FormatSize(item.Size)),
-                AutoSize = true,
-                Dock = DockStyle.Left,
-                TextAlign = ContentAlignment.MiddleLeft,
-                Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(30, 41, 59)
-            };
-            Button btnCopy = CreateFlatButton("复制图片", Color.FromArgb(37, 99, 235), Color.White);
-            btnCopy.Dock = DockStyle.Right;
-            btnCopy.Width = 96;
-            btnCopy.Enabled = false;
-
-            Button btnDl = CreateFlatButton("下载保存", Color.FromArgb(16, 185, 129), Color.White);
-            btnDl.Dock = DockStyle.Right;
-            btnDl.Width = 96;
-            btnDl.Click += delegate
-            {
-                StartDownloadSelectedOrAll(false);
-                dlg.Close();
-            };
-
-            topBar.Controls.Add(lblInfo);
-            topBar.Controls.Add(btnCopy);
-            topBar.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 8 });
-            topBar.Controls.Add(btnDl);
-
-            PictureBox pb = new PictureBox
-            {
-                Dock = DockStyle.Fill,
-                SizeMode = PictureBoxSizeMode.Zoom,
-                BackColor = Color.FromArgb(15, 23, 42)
-            };
-
-            dlg.Controls.Add(pb);
-            dlg.Controls.Add(topBar);
-
-            Image loadedImg = null;
-            btnCopy.Click += delegate
-            {
-                if (loadedImg == null) return;
-                try
-                {
-                    Clipboard.SetDataObject(new Bitmap(loadedImg), true, 10, 50);
-                    lblInfo.Text = string.Format("已复制到剪贴板！({0}×{1}, {2})", loadedImg.Width, loadedImg.Height, Protocol.FormatSize(item.Size));
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show(dlg, "复制失败: " + ex.Message, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                }
-            };
-
-            dlg.FormClosed += delegate
-            {
-                if (loadedImg != null)
-                {
-                    pb.Image = null;
-                    loadedImg.Dispose();
-                    loadedImg = null;
-                }
-            };
-
-            dlg.Show(this);
-
+            string nick = msg.ContainsKey("nick") ? Convert.ToString(msg["nick"]) : string.Empty;
+            string text = msg.ContainsKey("text") ? Convert.ToString(msg["text"]) : string.Empty;
+            if (string.IsNullOrWhiteSpace(text)) return;
             try
             {
-                loadedImg = await FetchRemoteImageAsync(item);
-                if (dlg.IsDisposed)
-                {
-                    loadedImg.Dispose();
-                    loadedImg = null;
-                    return;
-                }
-                pb.Image = loadedImg;
-                btnCopy.Enabled = true;
-                lblInfo.Text = string.Format("{0} ({1}×{2}, {3})", item.Name, loadedImg.Width, loadedImg.Height, Protocol.FormatSize(item.Size));
+                await _discovery.SendChatMessageAsync(nick, text);
             }
-            catch (Exception ex)
+            catch { }
+        }
+
+        private void OnRemoteFilesUpdated(List<RemoteFileItem> items)
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
             {
-                if (!dlg.IsDisposed)
-                {
-                    lblInfo.Text = "加载失败: " + ex.Message;
-                }
+                try { BeginInvoke(new Action<List<RemoteFileItem>>(OnRemoteFilesUpdated), items); }
+                catch { }
+                return;
             }
+            _remoteItems = items ?? new List<RemoteFileItem>();
+            PostToWeb(new { type = "remote", items = BuildRemoteDto() });
+        }
+
+        private void OnPeerCountUpdated(int count)
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action<int>(OnPeerCountUpdated), count); }
+                catch { }
+                return;
+            }
+            _peerCount = count;
+            PostToWeb(new { type = "peers", count = count });
+        }
+
+        private void OnChatMessagesChanged(List<ChatMessage> messages)
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action<List<ChatMessage>>(OnChatMessagesChanged), messages); }
+                catch { }
+                return;
+            }
+            _chatMessages = messages ?? new List<ChatMessage>();
+            PostToWeb(new { type = "chat", items = BuildChatDto(_chatMessages) });
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            _pipeCts.Cancel();
             if (_downloadCts != null) _downloadCts.Cancel();
             _discovery.Dispose();
             _server.Dispose();
