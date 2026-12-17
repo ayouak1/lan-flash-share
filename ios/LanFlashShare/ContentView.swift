@@ -219,10 +219,10 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("局域网极速快传")
                         .font(.system(size: isRegularWidth ? 20 : 18, weight: .bold))
-                        .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
+                        .foregroundColor(Color(red: 0.973, green: 0.980, blue: 0.988))
                     Text("免登录 · 局域网广播 · 6线程并发")
                         .font(.system(size: 11))
-                        .foregroundColor(Color(red: 0.392, green: 0.455, blue: 0.545))
+                        .foregroundColor(Color(red: 0.580, green: 0.639, blue: 0.722))
                 }
 
                 Spacer()
@@ -232,9 +232,9 @@ struct ContentView: View {
                     .foregroundColor(Color(red: 0.020, green: 0.588, blue: 0.412))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(Color(red: 0.925, green: 0.992, blue: 0.961))
+                    .background(Color(red: 0.063, green: 0.725, blue: 0.506).opacity(0.16))
                     .clipShape(Capsule())
-                    .overlay(Capsule().stroke(Color(red: 0.655, green: 0.953, blue: 0.816), lineWidth: 1))
+                    .overlay(Capsule().stroke(Color(red: 0.204, green: 0.827, blue: 0.600).opacity(0.35), lineWidth: 1))
             }
             .padding(.top, 4)
 
@@ -245,10 +245,10 @@ struct ContentView: View {
                 } label: {
                     Text("文件传输")
                         .font(.system(size: 13, weight: .bold))
-                        .foregroundColor(selectedTab == 0 ? .white : Color(red: 0.278, green: 0.333, blue: 0.412))
+                        .foregroundColor(selectedTab == 0 ? .white : Color(red: 0.580, green: 0.639, blue: 0.722))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 9)
-                        .background(selectedTab == 0 ? Color(red: 0.145, green: 0.388, blue: 0.922) : Color(red: 0.945, green: 0.961, blue: 0.976))
+                        .background(selectedTab == 0 ? Color(red: 0.145, green: 0.388, blue: 0.922) : Color(red: 0.094, green: 0.133, blue: 0.216))
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -258,18 +258,18 @@ struct ContentView: View {
                 } label: {
                     Text("局域网聊天 (\(vm.chatMessages.count))")
                         .font(.system(size: 13, weight: .bold))
-                        .foregroundColor(selectedTab == 1 ? .white : Color(red: 0.278, green: 0.333, blue: 0.412))
+                        .foregroundColor(selectedTab == 1 ? .white : Color(red: 0.580, green: 0.639, blue: 0.722))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 9)
-                        .background(selectedTab == 1 ? Color(red: 0.145, green: 0.388, blue: 0.922) : Color(red: 0.945, green: 0.961, blue: 0.976))
+                        .background(selectedTab == 1 ? Color(red: 0.145, green: 0.388, blue: 0.922) : Color(red: 0.094, green: 0.133, blue: 0.216))
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
             .padding(4)
-            .background(Color.white)
+            .background(Color(red: 0.051, green: 0.075, blue: 0.129).opacity(0.88))
             .clipShape(Capsule())
-            .overlay(Capsule().stroke(Color(red: 0.886, green: 0.910, blue: 0.941), lineWidth: 1))
+            .overlay(Capsule().stroke(Color.white.opacity(0.10), lineWidth: 1))
 
             if selectedTab == 0 {
                 if isRegularWidth {
@@ -291,7 +291,7 @@ struct ContentView: View {
                     HStack(spacing: 8) {
                         Text(vm.statusText)
                             .font(.system(size: 12, weight: .bold))
-                            .foregroundColor(Color(red: 0.200, green: 0.255, blue: 0.333))
+                            .foregroundColor(Color(red: 0.886, green: 0.910, blue: 0.941))
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer()
@@ -302,7 +302,7 @@ struct ContentView: View {
                         .foregroundColor(Color(red: 0.145, green: 0.388, blue: 0.922))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(Color(red: 0.937, green: 0.965, blue: 1.0))
+                        .background(Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.20))
                         .clipShape(Capsule())
 
                         if vm.isDownloading {
@@ -325,17 +325,17 @@ struct ContentView: View {
                         .tint(Color(red: 0.063, green: 0.725, blue: 0.506))
                 }
                 .padding(12)
-                .background(Color.white)
+                .background(Color(red: 0.051, green: 0.075, blue: 0.129).opacity(0.88))
                 .cornerRadius(16)
-                .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(red: 0.886, green: 0.910, blue: 0.941), lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.10), lineWidth: 1))
             } else {
                 chatCard
                     .frame(maxHeight: .infinity)
             }
         }
         .padding(isRegularWidth ? 20 : 14)
-        .background(Color(red: 0.945, green: 0.961, blue: 0.976).ignoresSafeArea())
-        .preferredColorScheme(.light)
+        .background(ZStack { Color(red: 0.027, green: 0.043, blue: 0.078); RadialGradient(colors: [Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.24), .clear], center: .topLeading, startRadius: 10, endRadius: 520); RadialGradient(colors: [Color(red: 0.024, green: 0.714, blue: 0.831).opacity(0.14), .clear], center: .bottomTrailing, startRadius: 10, endRadius: 420) }.ignoresSafeArea())
+        .preferredColorScheme(.dark)
         .onAppear {
             if nickname.isEmpty {
                 nickname = "匿名-\(String(vm.nodeId.prefix(4)))"
@@ -368,7 +368,7 @@ struct ContentView: View {
             HStack {
                 Text("本机分享")
                     .font(.system(size: 15, weight: .bold))
-                    .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
+                    .foregroundColor(Color(red: 0.973, green: 0.980, blue: 0.988))
                 Spacer()
                 Button("+ 文件") {
                     showPicker = true
@@ -403,10 +403,10 @@ struct ContentView: View {
                     vm.clearShared()
                 }
                 .font(.system(size: 12, weight: .medium))
-                .foregroundColor(Color(red: 0.278, green: 0.333, blue: 0.412))
+                .foregroundColor(Color(red: 0.580, green: 0.639, blue: 0.722))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
-                .background(Color(red: 0.945, green: 0.961, blue: 0.976))
+                .background(Color(red: 0.094, green: 0.133, blue: 0.216))
                 .clipShape(Capsule())
             }
 
@@ -414,7 +414,7 @@ struct ContentView: View {
                  ? "未分享文件 · 端口: \(vm.serverPort)"
                  : "正在匿名分享 \(vm.sharedFiles.count) 个文件 (共 \(Protocol.formatSize(sharedTotalBytes))) · 端口: \(vm.serverPort)")
                 .font(.system(size: 12))
-                .foregroundColor(Color(red: 0.392, green: 0.455, blue: 0.545))
+                .foregroundColor(Color(red: 0.580, green: 0.639, blue: 0.722))
 
             if vm.sharedFiles.isEmpty {
                 Spacer()
@@ -432,27 +432,27 @@ struct ContentView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(file.name)
                                         .font(.system(size: 14, weight: .bold))
-                                        .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
+                                        .foregroundColor(Color(red: 0.973, green: 0.980, blue: 0.988))
                                         .lineLimit(1)
                                         .truncationMode(.middle)
                                     Text(Protocol.formatSize(file.size))
                                         .font(.system(size: 11))
-                                        .foregroundColor(Color(red: 0.392, green: 0.455, blue: 0.545))
+                                        .foregroundColor(Color(red: 0.580, green: 0.639, blue: 0.722))
                                 }
                                 Spacer()
                                 Button("移除") {
                                     vm.removeShared(fid: file.fid)
                                 }
                                 .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(Color(red: 0.863, green: 0.149, blue: 0.149))
+                                .foregroundColor(Color(red: 0.992, green: 0.643, blue: 0.686))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
-                                .background(Color(red: 0.996, green: 0.886, blue: 0.886))
+                                .background(Color(red: 0.937, green: 0.267, blue: 0.267).opacity(0.20))
                                 .clipShape(Capsule())
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 8)
-                            .background(Color(red: 0.973, green: 0.980, blue: 0.988))
+                            .background(Color(red: 0.075, green: 0.106, blue: 0.176))
                             .cornerRadius(10)
                         }
                     }
@@ -461,9 +461,9 @@ struct ContentView: View {
         }
         .padding(isRegularWidth ? 16 : 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.white)
+        .background(Color(red: 0.051, green: 0.075, blue: 0.129).opacity(0.88))
         .cornerRadius(16)
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(red: 0.886, green: 0.910, blue: 0.941), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.10), lineWidth: 1))
     }
 
     private var remoteFilesCard: some View {
@@ -471,16 +471,16 @@ struct ContentView: View {
             HStack {
                 Text("局域网可下载")
                     .font(.system(size: 15, weight: .bold))
-                    .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
+                    .foregroundColor(Color(red: 0.973, green: 0.980, blue: 0.988))
                 Spacer()
                 Button("刷新") {
                     vm.refreshRemote()
                 }
                 .font(.system(size: 12, weight: .medium))
-                .foregroundColor(Color(red: 0.278, green: 0.333, blue: 0.412))
+                .foregroundColor(Color(red: 0.580, green: 0.639, blue: 0.722))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
-                .background(Color(red: 0.945, green: 0.961, blue: 0.976))
+                .background(Color(red: 0.094, green: 0.133, blue: 0.216))
                 .clipShape(Capsule())
 
                 Button("全部下载") {
@@ -498,7 +498,7 @@ struct ContentView: View {
                  ? "暂未发现局域网分享文件 (确保在同一 Wi-Fi)"
                  : "发现 \(vm.remoteFiles.count) 个可下载文件 (共 \(Protocol.formatSize(remoteTotalBytes)))")
                 .font(.system(size: 12))
-                .foregroundColor(Color(red: 0.392, green: 0.455, blue: 0.545))
+                .foregroundColor(Color(red: 0.580, green: 0.639, blue: 0.722))
 
             if vm.remoteFiles.isEmpty {
                 Spacer()
@@ -516,12 +516,12 @@ struct ContentView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.name)
                                         .font(.system(size: 14, weight: .bold))
-                                        .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
+                                        .foregroundColor(Color(red: 0.973, green: 0.980, blue: 0.988))
                                         .lineLimit(1)
                                         .truncationMode(.middle)
                                     Text(Protocol.formatSize(item.size))
                                         .font(.system(size: 11))
-                                        .foregroundColor(Color(red: 0.392, green: 0.455, blue: 0.545))
+                                        .foregroundColor(Color(red: 0.580, green: 0.639, blue: 0.722))
                                 }
                                 Spacer()
                                 if Protocol.isImageFile(item.name) {
@@ -529,10 +529,10 @@ struct ContentView: View {
                                         previewItem = item
                                     }
                                     .font(.system(size: 12, weight: .bold))
-                                    .foregroundColor(Color(red: 0.494, green: 0.133, blue: 0.808))
+                                    .foregroundColor(Color(red: 0.404, green: 0.910, blue: 0.976))
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 7)
-                                    .background(Color(red: 0.953, green: 0.910, blue: 1.0))
+                                    .background(Color(red: 0.118, green: 0.161, blue: 0.231))
                                     .clipShape(Capsule())
                                 }
                                 Button("下载") {
@@ -547,7 +547,7 @@ struct ContentView: View {
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 8)
-                            .background(Color(red: 0.973, green: 0.980, blue: 0.988))
+                            .background(Color(red: 0.075, green: 0.106, blue: 0.176))
                             .cornerRadius(10)
                         }
                     }
@@ -556,9 +556,9 @@ struct ContentView: View {
         }
         .padding(isRegularWidth ? 16 : 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.white)
+        .background(Color(red: 0.051, green: 0.075, blue: 0.129).opacity(0.88))
         .cornerRadius(16)
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(red: 0.886, green: 0.910, blue: 0.941), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.10), lineWidth: 1))
         .fileImporter(
             isPresented: $showDirPicker,
             allowedContentTypes: [.folder],
@@ -575,7 +575,7 @@ struct ContentView: View {
             HStack {
                 Text("局域网聊天")
                     .font(.system(size: 15, weight: .bold))
-                    .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
+                    .foregroundColor(Color(red: 0.973, green: 0.980, blue: 0.988))
                 if copiedHint {
                     Text("已复制")
                         .font(.system(size: 11, weight: .bold))
@@ -591,26 +591,26 @@ struct ContentView: View {
                     .foregroundColor(Color(red: 0.020, green: 0.588, blue: 0.412))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
-                    .background(Color(red: 0.925, green: 0.992, blue: 0.961))
+                    .background(Color(red: 0.063, green: 0.725, blue: 0.506).opacity(0.16))
                     .clipShape(Capsule())
             }
 
             HStack(spacing: 8) {
                 Text("昵称:")
                     .font(.system(size: 12))
-                    .foregroundColor(Color(red: 0.278, green: 0.333, blue: 0.412))
+                    .foregroundColor(Color(red: 0.580, green: 0.639, blue: 0.722))
                 TextField("输入匿名昵称", text: $nickname)
                     .font(.system(size: 13))
-                    .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
+                    .foregroundColor(Color(red: 0.973, green: 0.980, blue: 0.988))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(Color(red: 0.973, green: 0.980, blue: 0.988))
+                    .background(Color(red: 0.075, green: 0.106, blue: 0.176))
                     .cornerRadius(8)
             }
 
             Text("共 \(vm.chatMessages.count) 条消息 · 只要任意一人在线，历史记录自动同步")
                 .font(.system(size: 11))
-                .foregroundColor(Color(red: 0.392, green: 0.455, blue: 0.545))
+                .foregroundColor(Color(red: 0.580, green: 0.639, blue: 0.722))
 
             if vm.chatMessages.isEmpty {
                 Spacer()
@@ -638,17 +638,17 @@ struct ContentView: View {
                                             copyText(msg.text)
                                         }
                                         .font(.system(size: 11, weight: .medium))
-                                        .foregroundColor(Color(red: 0.392, green: 0.455, blue: 0.545))
+                                        .foregroundColor(Color(red: 0.580, green: 0.639, blue: 0.722))
                                     }
                                     Text(msg.text)
                                         .font(.system(size: 14))
-                                        .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
+                                        .foregroundColor(Color(red: 0.973, green: 0.980, blue: 0.988))
                                         .textSelection(.enabled)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 7)
-                                .background(Color(red: 0.973, green: 0.980, blue: 0.988))
+                                .background(Color(red: 0.075, green: 0.106, blue: 0.176))
                                 .cornerRadius(10)
                                 .contextMenu {
                                     Button("复制文本") {
@@ -672,10 +672,10 @@ struct ContentView: View {
             HStack(spacing: 8) {
                 TextField("输入消息...", text: $chatInput)
                     .font(.system(size: 14))
-                    .foregroundColor(Color(red: 0.059, green: 0.090, blue: 0.165))
+                    .foregroundColor(Color(red: 0.973, green: 0.980, blue: 0.988))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
-                    .background(Color(red: 0.973, green: 0.980, blue: 0.988))
+                    .background(Color(red: 0.075, green: 0.106, blue: 0.176))
                     .cornerRadius(10)
                     .onSubmit {
                         sendChatFromUi()
@@ -693,9 +693,9 @@ struct ContentView: View {
         }
         .padding(isRegularWidth ? 16 : 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.white)
+        .background(Color(red: 0.051, green: 0.075, blue: 0.129).opacity(0.88))
         .cornerRadius(16)
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(red: 0.886, green: 0.910, blue: 0.941), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.10), lineWidth: 1))
     }
 
     private func copyText(_ text: String) {
@@ -735,11 +735,11 @@ private struct ImagePreviewSheet: View {
             VStack(spacing: 12) {
                 Text(statusMsg)
                     .font(.system(size: 12))
-                    .foregroundColor(Color(red: 0.392, green: 0.455, blue: 0.545))
+                    .foregroundColor(Color(red: 0.580, green: 0.639, blue: 0.722))
                     .padding(.top, 8)
 
                 ZStack {
-                    Color(red: 0.059, green: 0.090, blue: 0.165)
+                    Color(red: 0.973, green: 0.980, blue: 0.988)
                     if let img = uiImage {
                         Image(uiImage: img)
                             .resizable()
@@ -790,7 +790,7 @@ private struct ImagePreviewSheet: View {
             }
             .onAppear { loadImage() }
         }
-        .preferredColorScheme(.light)
+        .preferredColorScheme(.dark)
     }
 
     private func loadImage() {

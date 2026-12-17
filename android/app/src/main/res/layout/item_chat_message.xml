@@ -17,7 +17,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:textColor="#2563EB"
+            android:textColor="#67E8F9"
             android:textSize="11sp"
             android:textStyle="bold" />
 
@@ -28,7 +28,7 @@
             android:paddingHorizontal="6dp"
             android:paddingVertical="2dp"
             android:text="复制"
-            android:textColor="#64748B"
+            android:textColor="#94A3B8"
             android:textSize="11sp" />
     </LinearLayout>
 
@@ -37,7 +37,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="2dp"
-        android:textColor="#0F172A"
+        android:textColor="#F8FAFC"
         android:textIsSelectable="true"
         android:textSize="14sp" />
 </LinearLayout>

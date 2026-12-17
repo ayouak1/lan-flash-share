@@ -198,7 +198,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = true
+        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = false
         val rootContainer = findViewById<View>(R.id.rootContainer)
         val basePad = (14 * resources.displayMetrics.density).toInt()
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { v, insets ->
@@ -446,9 +446,9 @@ class MainActivity : AppCompatActivity() {
         layoutChat.visibility = if (showChat) View.VISIBLE else View.GONE
 
         val activeBg = ColorStateList.valueOf(Color.parseColor("#2563EB"))
-        val inactiveBg = ColorStateList.valueOf(Color.parseColor("#F1F5F9"))
+        val inactiveBg = ColorStateList.valueOf(Color.parseColor("#131B2E"))
         val activeFg = Color.WHITE
-        val inactiveFg = Color.parseColor("#475569")
+        val inactiveFg = Color.parseColor("#94A3B8")
 
         btnTabFiles.backgroundTintList = if (showChat) inactiveBg else activeBg
         btnTabFiles.setTextColor(if (showChat) inactiveFg else activeFg)

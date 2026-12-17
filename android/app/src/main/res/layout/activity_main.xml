@@ -3,7 +3,7 @@
     android:id="@+id/rootContainer"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#F1F5F9"
+    android:background="@drawable/bg_root_aurora"
     android:orientation="vertical"
     android:padding="14dp">
 
@@ -33,7 +33,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="局域网极速快传"
-                android:textColor="#0F172A"
+                android:textColor="#F8FAFC"
                 android:textSize="18sp"
                 android:textStyle="bold" />
 
@@ -41,7 +41,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="免登录 · 局域网广播 · 6线程并发"
-                android:textColor="#64748B"
+                android:textColor="#94A3B8"
                 android:textSize="11sp" />
         </LinearLayout>
 
@@ -52,7 +52,7 @@
             android:paddingHorizontal="10dp"
             android:paddingVertical="4dp"
             android:text="完全匿名"
-            android:textColor="#059669"
+            android:textColor="#34D399"
             android:textSize="11sp"
             android:textStyle="bold" />
     </LinearLayout>
@@ -86,12 +86,12 @@
             android:layout_height="36dp"
             android:layout_marginStart="6dp"
             android:layout_weight="1"
-            android:backgroundTint="#F1F5F9"
+            android:backgroundTint="#131B2E"
             android:insetTop="0dp"
             android:insetBottom="0dp"
             android:minHeight="36dp"
             android:text="局域网聊天 (0)"
-            android:textColor="#475569"
+            android:textColor="#94A3B8"
             android:textSize="13sp"
             android:textStyle="bold" />
     </LinearLayout>
@@ -125,7 +125,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text="本机分享"
-                android:textColor="#0F172A"
+                android:textColor="#F8FAFC"
                 android:textSize="15sp"
                 android:textStyle="bold" />
 
@@ -133,7 +133,7 @@
                 android:id="@+id/btnAddFiles"
                 android:layout_width="wrap_content"
                 android:layout_height="36dp"
-                android:backgroundTint="#10B981"
+                android:backgroundTint="#2563EB"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:minHeight="36dp"
@@ -148,13 +148,13 @@
                 android:layout_width="wrap_content"
                 android:layout_height="36dp"
                 android:layout_marginStart="6dp"
-                android:backgroundTint="#F1F5F9"
+                android:backgroundTint="#1E293B"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:minHeight="36dp"
                 android:paddingHorizontal="12dp"
                 android:text="清空"
-                android:textColor="#475569"
+                android:textColor="#CBD5E1"
                 android:textSize="12sp" />
         </LinearLayout>
 
@@ -165,7 +165,7 @@
             android:paddingTop="6dp"
             android:paddingBottom="6dp"
             android:text="未分享文件"
-            android:textColor="#64748B"
+            android:textColor="#94A3B8"
             android:textSize="12sp" />
 
         <FrameLayout
@@ -212,7 +212,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text="局域网可下载"
-                android:textColor="#0F172A"
+                android:textColor="#F8FAFC"
                 android:textSize="15sp"
                 android:textStyle="bold" />
 
@@ -220,13 +220,13 @@
                 android:id="@+id/btnRefresh"
                 android:layout_width="wrap_content"
                 android:layout_height="36dp"
-                android:backgroundTint="#F1F5F9"
+                android:backgroundTint="#1E293B"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:minHeight="36dp"
                 android:paddingHorizontal="12dp"
                 android:text="刷新"
-                android:textColor="#475569"
+                android:textColor="#CBD5E1"
                 android:textSize="12sp" />
 
             <Button
@@ -234,7 +234,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="36dp"
                 android:layout_marginStart="6dp"
-                android:backgroundTint="#2563EB"
+                android:backgroundTint="#10B981"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:minHeight="36dp"
@@ -252,7 +252,7 @@
             android:paddingTop="6dp"
             android:paddingBottom="6dp"
             android:text="正在监听局域网广播..."
-            android:textColor="#64748B"
+            android:textColor="#94A3B8"
             android:textSize="12sp" />
 
         <FrameLayout
@@ -300,7 +300,7 @@
                 android:ellipsize="middle"
                 android:singleLine="true"
                 android:text="就绪 · 保存至 Downloads/LanShare"
-                android:textColor="#334155"
+                android:textColor="#E2E8F0"
                 android:textSize="12sp"
                 android:textStyle="bold" />
 
@@ -309,14 +309,14 @@
                 android:layout_width="wrap_content"
                 android:layout_height="28dp"
                 android:layout_marginStart="6dp"
-                android:backgroundTint="#EFF6FF"
+                android:backgroundTint="#1E293B"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:minWidth="64dp"
                 android:minHeight="28dp"
                 android:paddingHorizontal="10dp"
                 android:text="下载目录"
-                android:textColor="#2563EB"
+                android:textColor="#67E8F9"
                 android:textSize="11sp"
                 android:textStyle="bold" />
 
@@ -326,7 +326,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
                 android:text="0%"
-                android:textColor="#2563EB"
+                android:textColor="#67E8F9"
                 android:textSize="12sp"
                 android:textStyle="bold"
                 android:visibility="gone" />
@@ -382,7 +382,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text="局域网聊天"
-                android:textColor="#0F172A"
+                android:textColor="#F8FAFC"
                 android:textSize="15sp"
                 android:textStyle="bold" />
 
@@ -394,7 +394,7 @@
                 android:paddingHorizontal="10dp"
                 android:paddingVertical="4dp"
                 android:text="在线节点: 0"
-                android:textColor="#059669"
+                android:textColor="#34D399"
                 android:textSize="11sp"
                 android:textStyle="bold" />
         </LinearLayout>
@@ -410,7 +410,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="昵称:"
-                android:textColor="#475569"
+                android:textColor="#94A3B8"
                 android:textSize="12sp" />
 
             <EditText
@@ -421,9 +421,10 @@
                 android:layout_weight="1"
                 android:background="@drawable/bg_item_row"
                 android:hint="输入匿名昵称"
+                android:textColorHint="#64748B"
                 android:paddingHorizontal="10dp"
                 android:singleLine="true"
-                android:textColor="#0F172A"
+                android:textColor="#F8FAFC"
                 android:textSize="13sp" />
         </LinearLayout>
 
@@ -434,7 +435,7 @@
             android:paddingTop="6dp"
             android:paddingBottom="6dp"
             android:text="共 0 条消息 · 只要任意一人在线，历史记录自动同步"
-            android:textColor="#64748B"
+            android:textColor="#94A3B8"
             android:textSize="11sp" />
 
         <FrameLayout
@@ -457,7 +458,7 @@
                 android:gravity="center"
                 android:paddingHorizontal="20dp"
                 android:text="暂无聊天消息\n发送消息后将实时同步给同局域网在线设备"
-                android:textColor="#94A3B8"
+                android:textColor="#64748B"
                 android:textSize="12sp" />
         </FrameLayout>
 
@@ -475,11 +476,12 @@
                 android:layout_weight="1"
                 android:background="@drawable/bg_item_row"
                 android:hint="输入消息..."
+                android:textColorHint="#64748B"
                 android:imeOptions="actionSend"
                 android:inputType="text"
                 android:paddingHorizontal="12dp"
                 android:singleLine="true"
-                android:textColor="#0F172A"
+                android:textColor="#F8FAFC"
                 android:textSize="14sp" />
 
             <Button
