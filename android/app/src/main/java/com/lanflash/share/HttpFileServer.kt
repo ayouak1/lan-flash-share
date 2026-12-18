@@ -13,6 +13,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import java.io.OutputStream
@@ -110,6 +111,12 @@ class HttpFileServer(private val context: Context) {
     }
 
     private fun queryUriMeta(resolver: ContentResolver, uri: Uri): Pair<String, Long>? {
+        if ("file".equals(uri.scheme, ignoreCase = true) && !uri.path.isNullOrBlank()) {
+            val f = File(uri.path!!)
+            if (f.exists()) {
+                return Pair(f.name, f.length())
+            }
+        }
         var name = "shared_file"
         var size = -1L
         try {
@@ -118,7 +125,8 @@ class HttpFileServer(private val context: Context) {
                     val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
                     if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
-                        name = cursor.getString(nameIdx)
+                        val n = cursor.getString(nameIdx)
+                        if (!n.isNullOrBlank()) name = n
                     }
                     if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
                         size = cursor.getLong(sizeIdx)
@@ -126,6 +134,10 @@ class HttpFileServer(private val context: Context) {
                 }
             }
         } catch (_: Throwable) {
+        }
+        if (name == "shared_file") {
+            val seg = uri.lastPathSegment?.substringAfterLast('/')
+            if (!seg.isNullOrBlank()) name = seg
         }
         if (size < 0) {
             try {
