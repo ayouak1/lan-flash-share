@@ -22,7 +22,8 @@ object Protocol {
         val lower = name.lowercase()
         return lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
             lower.endsWith(".png") || lower.endsWith(".gif") ||
-            lower.endsWith(".webp") || lower.endsWith(".bmp")
+            lower.endsWith(".webp") || lower.endsWith(".bmp") ||
+            lower.endsWith(".heic") || lower.endsWith(".heif")
     }
 
     fun formatSize(bytes: Long): String {
@@ -98,7 +99,10 @@ data class RemoteFileItem(
     val fid: String,
     val name: String,
     val size: Long
-)
+) {
+    val uniqueKey: String
+        get() = "$nodeId:$fid"
+}
 
 data class ChatMessage(
     val id: String,

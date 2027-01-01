@@ -12,14 +12,17 @@ import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Outline
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.provider.OpenableColumns
+import android.util.LruCache
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
@@ -28,6 +31,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -52,6 +56,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
+import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
 
@@ -80,13 +85,39 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnSendChat: Button
     private lateinit var rvChat: RecyclerView
 
+    private val thumbCache: LruCache<String, Bitmap> by lazy {
+        val maxKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt()
+        val cacheKb = maxOf(4096, maxKb / 12)
+        object : LruCache<String, Bitmap>(cacheKb) {
+            override fun sizeOf(key: String, value: Bitmap): Int = maxOf(1, value.byteCount / 1024)
+        }
+    }
+    private val inFlightThumbs = HashSet<String>()
+    private val downloadedResults = HashMap<String, MultiDownloader.DownloadedFileResult>()
+    private val downloadQueue = ArrayDeque<RemoteFileItem>()
+    private val queuedKeys = HashSet<String>()
+    private var queueTotalCount = 0
+    private var queueCompletedCount = 0
+
     private val sharedAdapter = SharedAdapter { fid ->
         shareService?.removeSharedFile(fid)
         refreshSharedList()
     }
     private val remoteAdapter = RemoteAdapter(
         onPreview = { item -> showImagePreviewDialog(item) },
-        onDownload = { item -> startDownload(listOf(item)) }
+        onPrimaryAction = { item ->
+            val done = downloadedResults[item.uniqueKey]
+            if (done != null && !queuedKeys.contains(item.uniqueKey)) {
+                openDownloadedFile(done)
+            } else {
+                enqueueDownloads(listOf(item))
+            }
+        },
+        onRedownload = { item -> enqueueDownloads(listOf(item), forceRedownload = true) },
+        getDownloaded = { key -> downloadedResults[key] },
+        isQueued = { key -> queuedKeys.contains(key) },
+        getThumb = { key -> thumbCache.get(key) },
+        requestThumb = { item -> loadThumbnailIfNeeded(item) }
     )
     private val chatAdapter = ChatAdapter { text ->
         copyChatText(text)
@@ -101,21 +132,36 @@ class MainActivity : AppCompatActivity() {
     private val pendingSharedUris = ArrayList<Uri>()
     private var pendingSharedText: String? = null
 
-    private val pickFilesLauncher = registerForActivityResult(
-        ActivityResultContracts.GetMultipleContents()
+    private val pickPhotosLauncher = registerForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia()
     ) { uris ->
-        if (uris.isNotEmpty()) {
-            for (u in uris) {
-                try {
-                    contentResolver.takePersistableUriPermission(
-                        u,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
-                } catch (_: Throwable) {
-                }
+        handlePickedUris(uris)
+    }
+
+    private val pickFilesLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        handlePickedUris(uris)
+    }
+
+    private fun handlePickedUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        for (u in uris) {
+            try {
+                contentResolver.takePersistableUriPermission(
+                    u,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Throwable) {
             }
-            shareService?.addSharedUris(uris)
+        }
+        val svc = shareService
+        if (svc != null) {
+            svc.addSharedUris(uris)
             refreshSharedList()
+            Toast.makeText(this, "已添加 ${uris.size} 个项目到广播队列", Toast.LENGTH_SHORT).show()
+        } else {
+            pendingSharedUris.addAll(uris)
         }
     }
 
@@ -257,7 +303,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnCancelDownload.setOnClickListener {
+            downloadQueue.clear()
+            queuedKeys.clear()
             downloadJob?.cancel()
+            remoteAdapter.notifyDataSetChanged()
         }
 
         rvShared.layoutManager = LinearLayoutManager(this)
@@ -269,8 +318,16 @@ class MainActivity : AppCompatActivity() {
         rvChat.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
         rvChat.adapter = chatAdapter
 
+        findViewById<Button>(R.id.btnAddPhotos).setOnClickListener {
+            pickPhotosLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+            )
+        }
         findViewById<Button>(R.id.btnAddFiles).setOnClickListener {
-            pickFilesLauncher.launch("*/*")
+            pickFilesLauncher.launch(arrayOf("*/*"))
+        }
+        findViewById<Button>(R.id.btnPasteShare).setOnClickListener {
+            pasteFromClipboard()
         }
         findViewById<Button>(R.id.btnClearShare).setOnClickListener {
             shareService?.clearSharedFiles()
@@ -278,12 +335,13 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.btnRefresh).setOnClickListener {
             shareService?.discovery?.sendDiscoverProbe()
+            Toast.makeText(this, "已发送局域网探测刷新", Toast.LENGTH_SHORT).show()
         }
         findViewById<Button>(R.id.btnDownloadAll).setOnClickListener {
             if (currentRemoteItems.isEmpty()) {
                 Toast.makeText(this, "暂无可下载文件", Toast.LENGTH_SHORT).show()
             } else {
-                startDownload(currentRemoteItems)
+                enqueueDownloads(currentRemoteItems)
             }
         }
 
@@ -430,9 +488,42 @@ class MainActivity : AppCompatActivity() {
             val seg = customTreeUri?.lastPathSegment?.substringAfterLast(':') ?: "自定义目录"
             "自定义目录 ($seg)"
         } else {
-            "Downloads/LanShare"
+            "相册(图片/视频) & Downloads/LanShare"
         }
         tvSpeed.text = "就绪 · 保存至 $label"
+    }
+
+    private fun pasteFromClipboard() {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clip = cm?.primaryClip
+        if (clip == null || clip.itemCount == 0) {
+            Toast.makeText(this, "剪贴板为空", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val uris = ArrayList<Uri>()
+        val texts = ArrayList<String>()
+        for (i in 0 until clip.itemCount) {
+            val item = clip.getItemAt(i)
+            if (item.uri != null) {
+                uris.add(item.uri)
+            } else {
+                val t = item.coerceToText(this)?.toString()?.trim()
+                if (!t.isNullOrEmpty()) {
+                    texts.add(t)
+                }
+            }
+        }
+        if (uris.isNotEmpty()) {
+            stageAndShareIncomingUris(uris)
+            return
+        }
+        if (texts.isNotEmpty()) {
+            val joined = texts.joinToString("\n")
+            pendingSharedText = joined
+            flushPendingIncomingShare()
+            return
+        }
+        Toast.makeText(this, "剪贴板中没有可分享的图片、文件或文字", Toast.LENGTH_SHORT).show()
     }
 
     private fun copyChatText(text: String) {
@@ -514,17 +605,58 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun startDownload(queue: List<RemoteFileItem>) {
-        if (downloadJob?.isActive == true) {
-            Toast.makeText(this, "正在下载中，请稍候", Toast.LENGTH_SHORT).show()
+    private fun enqueueDownloads(items: List<RemoteFileItem>, forceRedownload: Boolean = false) {
+        if (items.isEmpty()) return
+        val isRunning = downloadJob?.isActive == true
+        if (!isRunning) {
+            downloadQueue.clear()
+            queuedKeys.clear()
+            queueCompletedCount = 0
+            queueTotalCount = 0
+        }
+
+        var added = 0
+        for (item in items) {
+            if (queuedKeys.contains(item.uniqueKey)) continue
+            if (!forceRedownload && items.size > 1 && downloadedResults.containsKey(item.uniqueKey)) {
+                continue
+            }
+            downloadQueue.addLast(item)
+            queuedKeys.add(item.uniqueKey)
+            queueTotalCount++
+            added++
+        }
+
+        if (added == 0) {
+            val msg = if (items.size > 1 && items.all { downloadedResults.containsKey(it.uniqueKey) }) {
+                "全部文件已下载完成 (长按单条按钮可重下)"
+            } else {
+                "已在下载队列中"
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
             return
         }
+
+        remoteAdapter.notifyDataSetChanged()
+        if (isRunning) {
+            Toast.makeText(
+                this,
+                "已追加 $added 个文件到队列 (${queueCompletedCount + 1}/$queueTotalCount)",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
         btnCancelDownload.visibility = View.VISIBLE
         tvProgressPct.visibility = View.VISIBLE
         tvProgressPct.text = "0%"
+
         downloadJob = uiScope.launch {
+            var lastSaved: MultiDownloader.DownloadedFileResult? = null
             try {
-                for ((idx, item) in queue.withIndex()) {
+                while (downloadQueue.isNotEmpty()) {
+                    val item = downloadQueue.removeFirst()
+                    val currentIndex = queueCompletedCount + 1
                     val saved = withContext(Dispatchers.IO) {
                         MultiDownloader.downloadFile(applicationContext, item, customTreeUri) { done, total, speed ->
                             runOnUiThread {
@@ -532,15 +664,26 @@ class MainActivity : AppCompatActivity() {
                                 val pct = if (total > 0) minOf(1000L, (done * 1000L) / total).toInt() else 1000
                                 progressBar.progress = pct
                                 tvProgressPct.text = "${pct / 10}%"
-                                tvSpeed.text = "[${idx + 1}/${queue.size}] ${item.name} — ${Protocol.formatSize(done)} / ${Protocol.formatSize(total)} (${Protocol.formatSpeed(speed)})"
+                                tvSpeed.text = "[$currentIndex/$queueTotalCount] ${item.name} — ${Protocol.formatSize(done)} / ${Protocol.formatSize(total)} (${Protocol.formatSpeed(speed)})"
                             }
                         }
                     }
-                    tvSpeed.text = "完成: $saved"
+                    queuedKeys.remove(item.uniqueKey)
+                    downloadedResults[item.uniqueKey] = saved
+                    queueCompletedCount++
+                    lastSaved = saved
+                    remoteAdapter.notifyItemChangedByKey(item.uniqueKey)
+                    tvSpeed.text = "完成: ${saved.displayPath}"
                 }
                 progressBar.progress = 1000
                 tvProgressPct.text = "100%"
-                tvSpeed.text = if (customTreeUri != null) "全部下载完成！已保存至自定义目录" else "全部下载完成！已保存至 Downloads/LanShare"
+                tvSpeed.text = if (queueCompletedCount == 1 && lastSaved != null) {
+                    "已保存: ${lastSaved.displayPath}"
+                } else if (customTreeUri != null) {
+                    "全部完成 ($queueCompletedCount 项) · 已保存至自定义目录"
+                } else {
+                    "全部完成 ($queueCompletedCount 项) · 图片/视频已直存系统相册"
+                }
             } catch (_: CancellationException) {
                 progressBar.progress = 0
                 tvProgressPct.visibility = View.GONE
@@ -550,7 +693,67 @@ class MainActivity : AppCompatActivity() {
                 tvProgressPct.visibility = View.GONE
                 tvSpeed.text = "下载失败: ${e.message}"
             } finally {
+                downloadQueue.clear()
+                queuedKeys.clear()
                 btnCancelDownload.visibility = View.GONE
+                remoteAdapter.notifyDataSetChanged()
+            }
+        }
+    }
+
+    private fun openDownloadedFile(res: MultiDownloader.DownloadedFileResult) {
+        val uri = res.openUri
+        if (uri == null) {
+            Toast.makeText(this, "已保存至 ${res.displayPath}", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, res.mimeType)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(viewIntent, "打开文件"))
+        } catch (_: Throwable) {
+            Toast.makeText(this, "未找到可直接打开此类文件的应用，路径: ${res.displayPath}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun loadThumbnailIfNeeded(item: RemoteFileItem) {
+        if (!Protocol.isImageFile(item.name)) return
+        if (item.size <= 0L || item.size > 15L * 1024L * 1024L) return
+        val key = item.uniqueKey
+        if (thumbCache.get(key) != null || !inFlightThumbs.add(key)) return
+
+        uiScope.launch {
+            try {
+                val bmp = withContext(Dispatchers.IO) {
+                    val encodedFid = URLEncoder.encode(item.fid, "UTF-8").replace("+", "%20")
+                    val conn = (URL("http://${item.ip}:${item.port}/file/$encodedFid").openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 4000
+                        readTimeout = 8000
+                    }
+                    val bytes = conn.inputStream.use { it.readBytes() }
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+                    var sample = 1
+                    val targetPx = 144
+                    while (bounds.outWidth / (sample * 2) >= targetPx && bounds.outHeight / (sample * 2) >= targetPx) {
+                        sample *= 2
+                    }
+                    val decodeOpts = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+                }
+                if (bmp != null && !isDestroyed) {
+                    thumbCache.put(key, bmp)
+                    remoteAdapter.notifyItemChangedByKey(key)
+                }
+            } catch (_: Throwable) {
+            } finally {
+                inFlightThumbs.remove(key)
             }
         }
     }
@@ -622,8 +825,8 @@ class MainActivity : AppCompatActivity() {
                     copyImageBytesToClipboard(item.name, bytes)
                 }
             }
-            .setNeutralButton("下载") { _, _ ->
-                startDownload(listOf(item))
+            .setNeutralButton("存入相册") { _, _ ->
+                enqueueDownloads(listOf(item), forceRedownload = true)
             }
             .setNegativeButton("关闭", null)
             .create()
@@ -680,7 +883,12 @@ class MainActivity : AppCompatActivity() {
 
     private class RemoteAdapter(
         private val onPreview: (RemoteFileItem) -> Unit,
-        private val onDownload: (RemoteFileItem) -> Unit
+        private val onPrimaryAction: (RemoteFileItem) -> Unit,
+        private val onRedownload: (RemoteFileItem) -> Unit,
+        private val getDownloaded: (String) -> MultiDownloader.DownloadedFileResult?,
+        private val isQueued: (String) -> Boolean,
+        private val getThumb: (String) -> Bitmap?,
+        private val requestThumb: (RemoteFileItem) -> Unit
     ) : RecyclerView.Adapter<RemoteAdapter.VH>() {
         private var items: List<RemoteFileItem> = emptyList()
 
@@ -689,11 +897,27 @@ class MainActivity : AppCompatActivity() {
             notifyDataSetChanged()
         }
 
+        fun notifyItemChangedByKey(uniqueKey: String) {
+            val idx = items.indexOfFirst { it.uniqueKey == uniqueKey }
+            if (idx >= 0) notifyItemChanged(idx)
+        }
+
         class VH(v: View) : RecyclerView.ViewHolder(v) {
+            val ivThumb: ImageView = v.findViewById(R.id.ivRemoteThumb)
             val tvName: TextView = v.findViewById(R.id.tvRemoteName)
             val tvMeta: TextView = v.findViewById(R.id.tvRemoteMeta)
             val btnPreview: Button = v.findViewById(R.id.btnPreview)
             val btnDownload: Button = v.findViewById(R.id.btnDownload)
+
+            init {
+                val radiusPx = 8f * v.resources.displayMetrics.density
+                ivThumb.outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+                    }
+                }
+                ivThumb.clipToOutline = true
+            }
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
@@ -703,15 +927,54 @@ class MainActivity : AppCompatActivity() {
 
         override fun onBindViewHolder(holder: VH, position: Int) {
             val item = items[position]
+            val key = item.uniqueKey
+            val downloaded = getDownloaded(key)
+            val queued = isQueued(key)
+
             holder.tvName.text = item.name
-            holder.tvMeta.text = Protocol.formatSize(item.size)
+            holder.tvMeta.text = when {
+                queued -> "${Protocol.formatSize(item.size)} · 队列中"
+                downloaded != null -> "${Protocol.formatSize(item.size)} · 已保存 (长按重下)"
+                else -> Protocol.formatSize(item.size)
+            }
+
             if (Protocol.isImageFile(item.name)) {
                 holder.btnPreview.visibility = View.VISIBLE
                 holder.btnPreview.setOnClickListener { onPreview(item) }
+                holder.ivThumb.visibility = View.VISIBLE
+                holder.ivThumb.setOnClickListener { onPreview(item) }
+                val cached = getThumb(key)
+                if (cached != null) {
+                    holder.ivThumb.setImageBitmap(cached)
+                } else {
+                    holder.ivThumb.setImageDrawable(null)
+                    requestThumb(item)
+                }
             } else {
                 holder.btnPreview.visibility = View.GONE
+                holder.ivThumb.visibility = View.GONE
+                holder.ivThumb.setImageDrawable(null)
             }
-            holder.btnDownload.setOnClickListener { onDownload(item) }
+
+            when {
+                queued -> {
+                    holder.btnDownload.text = "排队"
+                    holder.btnDownload.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#475569"))
+                }
+                downloaded != null -> {
+                    holder.btnDownload.text = "打开"
+                    holder.btnDownload.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#0284C7"))
+                }
+                else -> {
+                    holder.btnDownload.text = "下载"
+                    holder.btnDownload.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#10B981"))
+                }
+            }
+            holder.btnDownload.setOnClickListener { onPrimaryAction(item) }
+            holder.btnDownload.setOnLongClickListener {
+                onRedownload(item)
+                true
+            }
         }
 
         override fun getItemCount(): Int = items.size

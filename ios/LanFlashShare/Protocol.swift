@@ -20,7 +20,7 @@ enum Protocol {
         return lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg") ||
             lower.hasSuffix(".png") || lower.hasSuffix(".gif") ||
             lower.hasSuffix(".webp") || lower.hasSuffix(".bmp") ||
-            lower.hasSuffix(".heic")
+            lower.hasSuffix(".heic") || lower.hasSuffix(".heif")
     }
 
     static func formatSize(_ bytes: Int64) -> String {

@@ -2,11 +2,14 @@ package com.lanflash.share
 
 import android.content.ContentValues
 import android.content.Context
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,12 +27,47 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
 object MultiDownloader {
+
+    data class DownloadedFileResult(
+        val displayPath: String,
+        val openUri: Uri?,
+        val mimeType: String
+    )
+
+    fun guessMimeType(fileName: String): String {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        if (ext.isEmpty()) return "application/octet-stream"
+        return when (ext) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "gif" -> "image/gif"
+            "webp" -> "image/webp"
+            "bmp" -> "image/bmp"
+            "heic" -> "image/heic"
+            "heif" -> "image/heif"
+            "mp4", "m4v" -> "video/mp4"
+            "mov" -> "video/quicktime"
+            "mkv" -> "video/x-matroska"
+            "webm" -> "video/webm"
+            "avi" -> "video/x-msvideo"
+            "mp3" -> "audio/mpeg"
+            "wav" -> "audio/wav"
+            "flac" -> "audio/flac"
+            "m4a" -> "audio/mp4"
+            "pdf" -> "application/pdf"
+            "txt", "log", "md", "json", "xml", "csv" -> "text/plain"
+            "apk" -> "application/vnd.android.package-archive"
+            "zip" -> "application/zip"
+            else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+        }
+    }
 
     fun httpGetString(ip: String, port: Int, path: String, timeoutMs: Int = 4000): String? {
         Socket().use { sock ->
@@ -94,8 +132,9 @@ object MultiDownloader {
         item: RemoteFileItem,
         customTreeUri: Uri? = null,
         onProgress: (done: Long, total: Long, speedBytesPerSec: Double) -> Unit
-    ): String = coroutineScope {
+    ): DownloadedFileResult = coroutineScope {
         val safeName = sanitizeFileName(item.name)
+        val mimeType = guessMimeType(safeName)
 
         if (customTreeUri != null) {
             val resolver = context.contentResolver
@@ -106,7 +145,7 @@ object MultiDownloader {
             val docUri = DocumentsContract.createDocument(
                 resolver,
                 parentDocUri,
-                "application/octet-stream",
+                mimeType,
                 safeName
             ) ?: throw IOException("无法在自定义目录创建文件")
             try {
@@ -123,7 +162,7 @@ object MultiDownloader {
                         }
                     }
                 }
-                return@coroutineScope safeName
+                return@coroutineScope DownloadedFileResult(safeName, docUri, mimeType)
             } catch (t: Throwable) {
                 try {
                     DocumentsContract.deleteDocument(resolver, docUri)
@@ -135,14 +174,17 @@ object MultiDownloader {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, safeName)
-                put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
-                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/LanShare")
-                put(MediaStore.Downloads.IS_PENDING, 1)
+            val targetSpec = resolveMediaStoreTarget(mimeType)
+            var insertedTarget = tryInsertMediaStore(resolver, targetSpec, safeName, mimeType)
+            if (insertedTarget == null && targetSpec.collection != MediaStore.Downloads.EXTERNAL_CONTENT_URI) {
+                val fallbackSpec = MediaStoreTarget(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    Environment.DIRECTORY_DOWNLOADS + "/LanShare",
+                    "Downloads/LanShare"
+                )
+                insertedTarget = tryInsertMediaStore(resolver, fallbackSpec, safeName, mimeType)
             }
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: throw IOException("MediaStore insert failed")
+            val (uri, activeSpec) = insertedTarget ?: throw IOException("MediaStore insert failed")
 
             var directChannelWorked = false
             try {
@@ -164,10 +206,11 @@ object MultiDownloader {
                             }
                         }
                     }
-                    values.clear()
-                    values.put(MediaStore.Downloads.IS_PENDING, 0)
-                    resolver.update(uri, values, null, null)
-                    return@coroutineScope "Downloads/LanShare/$safeName"
+                    val doneValues = ContentValues().apply {
+                        put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    }
+                    resolver.update(uri, doneValues, null, null)
+                    return@coroutineScope DownloadedFileResult("${activeSpec.label}/$safeName", uri, mimeType)
                 }
             } catch (t: Throwable) {
                 try {
@@ -190,18 +233,66 @@ object MultiDownloader {
             if (item.size <= 0L) {
                 tempFile.writeBytes(ByteArray(0))
                 onProgress(0L, 0L, 0.0)
-                return@coroutineScope saveToDownloads(context, tempFile, safeName)
+                return@coroutineScope saveToDownloads(context, tempFile, safeName, mimeType)
             }
 
             RandomAccessFile(tempFile, "rw").use { raf ->
                 raf.setLength(item.size)
                 downloadParallelToChannel(item, raf.channel, onProgress)
             }
-            saveToDownloads(context, tempFile, safeName)
+            saveToDownloads(context, tempFile, safeName, mimeType)
         } finally {
             if (tempFile.exists()) {
                 tempFile.delete()
             }
+        }
+    }
+
+    private data class MediaStoreTarget(
+        val collection: Uri,
+        val relativePath: String,
+        val label: String
+    )
+
+    private fun resolveMediaStoreTarget(mimeType: String): MediaStoreTarget {
+        return when {
+            mimeType.startsWith("image/") -> MediaStoreTarget(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                Environment.DIRECTORY_PICTURES + "/LanShare",
+                "相册 Pictures/LanShare"
+            )
+            mimeType.startsWith("video/") -> MediaStoreTarget(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                Environment.DIRECTORY_MOVIES + "/LanShare",
+                "相册 Movies/LanShare"
+            )
+            else -> MediaStoreTarget(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                Environment.DIRECTORY_DOWNLOADS + "/LanShare",
+                "Downloads/LanShare"
+            )
+        }
+    }
+
+    private fun tryInsertMediaStore(
+        resolver: android.content.ContentResolver,
+        spec: MediaStoreTarget,
+        safeName: String,
+        mimeType: String
+    ): Pair<Uri, MediaStoreTarget>? {
+        return try {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, spec.relativePath)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+            }
+            val uri = resolver.insert(spec.collection, values)
+            if (uri != null) Pair(uri, spec) else null
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -224,12 +315,13 @@ object MultiDownloader {
             }
         }
 
+        val encodedFid = URLEncoder.encode(item.fid, "UTF-8").replace("+", "%20")
         val jobs = (0 until connCount).map { idx ->
             val start = idx * chunkSize
             val end = if (idx == connCount - 1) item.size - 1 else (idx + 1) * chunkSize - 1
             async(Dispatchers.IO) {
                 val parentJob = coroutineContext[Job]
-                downloadRangeToChannel(item.ip, item.port, "/file/${item.fid}", channel, start, end, parentJob) { delta ->
+                downloadRangeToChannel(item.ip, item.port, "/file/$encodedFid", channel, start, end, parentJob) { delta ->
                     downloaded.addAndGet(delta.toLong())
                 }
             }
@@ -327,17 +419,25 @@ object MultiDownloader {
         }
     }
 
-    private fun saveToDownloads(context: Context, tempFile: File, fileName: String): String {
+    private fun saveToDownloads(
+        context: Context,
+        tempFile: File,
+        fileName: String,
+        mimeType: String
+    ): DownloadedFileResult {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
-                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/LanShare")
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }
             val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: throw IOException("MediaStore insert failed")
+            val targetSpec = resolveMediaStoreTarget(mimeType)
+            var insertedTarget = tryInsertMediaStore(resolver, targetSpec, fileName, mimeType)
+            if (insertedTarget == null && targetSpec.collection != MediaStore.Downloads.EXTERNAL_CONTENT_URI) {
+                val fallbackSpec = MediaStoreTarget(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    Environment.DIRECTORY_DOWNLOADS + "/LanShare",
+                    "Downloads/LanShare"
+                )
+                insertedTarget = tryInsertMediaStore(resolver, fallbackSpec, fileName, mimeType)
+            }
+            val (uri, activeSpec) = insertedTarget ?: throw IOException("MediaStore insert failed")
 
             resolver.openOutputStream(uri)?.use { out ->
                 FileInputStream(tempFile).use { inp ->
@@ -350,19 +450,34 @@ object MultiDownloader {
                 }
             } ?: throw IOException("Failed to open MediaStore output stream")
 
-            values.clear()
-            values.put(MediaStore.Downloads.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            return "Downloads/LanShare/$fileName"
+            val doneValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            resolver.update(uri, doneValues, null, null)
+            return DownloadedFileResult("${activeSpec.label}/$fileName", uri, mimeType)
         } else {
             @Suppress("DEPRECATION")
-            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "LanShare")
+            val baseDir = when {
+                mimeType.startsWith("image/") -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+                mimeType.startsWith("video/") -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+                else -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            }
+            val dir = File(baseDir, "LanShare")
             if (!dir.exists()) dir.mkdirs()
             val target = uniqueFile(File(dir, fileName))
             if (!tempFile.renameTo(target)) {
                 tempFile.copyTo(target, overwrite = true)
             }
-            return target.absolutePath
+            try {
+                MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), arrayOf(mimeType), null)
+            } catch (_: Throwable) {
+            }
+            val openUri = try {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
+            } catch (_: Throwable) {
+                null
+            }
+            return DownloadedFileResult(target.absolutePath, openUri, mimeType)
         }
     }
 

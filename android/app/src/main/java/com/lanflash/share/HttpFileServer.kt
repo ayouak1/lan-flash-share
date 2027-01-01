@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -139,6 +140,17 @@ class HttpFileServer(private val context: Context) {
             val seg = uri.lastPathSegment?.substringAfterLast('/')
             if (!seg.isNullOrBlank()) name = seg
         }
+        if (!name.contains('.')) {
+            val mime = try {
+                resolver.getType(uri)
+            } catch (_: Throwable) {
+                null
+            }
+            val ext = resolveExtensionFromMime(mime)
+            if (!ext.isNullOrBlank()) {
+                name = "$name.$ext"
+            }
+        }
         if (size < 0) {
             try {
                 resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
@@ -149,6 +161,24 @@ class HttpFileServer(private val context: Context) {
         }
         if (size < 0) size = 0L
         return Pair(name, size)
+    }
+
+    private fun resolveExtensionFromMime(mime: String?): String? {
+        if (mime.isNullOrBlank()) return null
+        return when (mime.lowercase()) {
+            "image/jpeg", "image/jpg" -> "jpg"
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            "image/bmp", "image/x-ms-bmp" -> "bmp"
+            "image/heic" -> "heic"
+            "image/heif" -> "heif"
+            "video/mp4" -> "mp4"
+            "video/quicktime" -> "mov"
+            "video/x-matroska" -> "mkv"
+            "video/webm" -> "webm"
+            else -> MimeTypeMap.getSingleton().getExtensionFromMimeType(mime.lowercase())
+        }
     }
 
     private fun handleClient(client: Socket) {

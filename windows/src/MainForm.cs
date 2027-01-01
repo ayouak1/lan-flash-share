@@ -34,6 +34,10 @@ namespace LanFlashShare
         private int _peerCount;
         private List<RemoteFileItem> _remoteItems = new List<RemoteFileItem>();
         private List<ChatMessage> _chatMessages = new List<ChatMessage>();
+        private readonly Queue<RemoteFileItem> _downloadQueue = new Queue<RemoteFileItem>();
+        private readonly HashSet<string> _queuedKeys = new HashSet<string>();
+        private int _queueTotalCount;
+        private int _queueCompletedCount;
         private CancellationTokenSource _downloadCts;
         private bool _isDownloading;
         private readonly string[] _startupArgs;
@@ -263,16 +267,21 @@ namespace LanFlashShare
                         DownloadSingle(msg);
                         break;
                     case "downloadAll":
-                        if (!_isDownloading && _remoteItems.Count > 0)
+                        if (_remoteItems.Count > 0)
                         {
-                            StartDownloadQueue(new List<RemoteFileItem>(_remoteItems));
+                            EnqueueDownloads(_remoteItems);
                         }
                         break;
                     case "cancelDownload":
+                        _downloadQueue.Clear();
+                        _queuedKeys.Clear();
                         if (_downloadCts != null) _downloadCts.Cancel();
                         break;
                     case "copyImage":
                         CopyRemoteImage(msg);
+                        break;
+                    case "clipboardPngBase64":
+                        HandleClipboardPngBase64(msg);
                         break;
                     case "sendChat":
                         SendChat(msg);
@@ -516,29 +525,68 @@ namespace LanFlashShare
 
         private void DownloadSingle(Dictionary<string, object> msg)
         {
-            if (_isDownloading) return;
             RemoteFileItem target = FindRemoteItem(msg);
             if (target != null)
             {
-                StartDownloadQueue(new List<RemoteFileItem> { target });
+                EnqueueDownloads(new List<RemoteFileItem> { target });
             }
         }
 
-        private async void StartDownloadQueue(List<RemoteFileItem> queue)
+        private void EnqueueDownloads(IList<RemoteFileItem> items)
         {
-            if (_isDownloading || queue.Count == 0) return;
+            if (items == null || items.Count == 0) return;
+            if (!_isDownloading)
+            {
+                _downloadQueue.Clear();
+                _queuedKeys.Clear();
+                _queueCompletedCount = 0;
+                _queueTotalCount = 0;
+            }
+
+            int added = 0;
+            for (int i = 0; i < items.Count; i++)
+            {
+                RemoteFileItem item = items[i];
+                if (item == null || _queuedKeys.Contains(item.UniqueKey)) continue;
+                _downloadQueue.Enqueue(item);
+                _queuedKeys.Add(item.UniqueKey);
+                _queueTotalCount++;
+                added++;
+            }
+
+            if (added == 0)
+            {
+                PostToWeb(new { type = "toast", text = "所选文件已在下载队列中" });
+                return;
+            }
+
+            if (_isDownloading)
+            {
+                PostToWeb(new
+                {
+                    type = "toast",
+                    text = string.Format("已追加 {0} 个文件到下载队列 ({1}/{2})", added, _queueCompletedCount + 1, _queueTotalCount)
+                });
+                return;
+            }
+
+            RunDownloadWorkerAsync();
+        }
+
+        private async void RunDownloadWorkerAsync()
+        {
+            if (_isDownloading || _downloadQueue.Count == 0) return;
             _isDownloading = true;
             _downloadCts = new CancellationTokenSource();
             CancellationToken ct = _downloadCts.Token;
 
             try
             {
-                for (int i = 0; i < queue.Count; i++)
+                while (_downloadQueue.Count > 0)
                 {
                     ct.ThrowIfCancellationRequested();
-                    RemoteFileItem item = queue[i];
-                    int index = i + 1;
-                    int totalCount = queue.Count;
+                    RemoteFileItem item = _downloadQueue.Dequeue();
+                    int index = _queueCompletedCount + 1;
 
                     await MultiDownloader.DownloadFileAsync(
                         item,
@@ -556,7 +604,7 @@ namespace LanFlashShare
                                     {
                                         type = "progress",
                                         text = string.Format("[{0}/{1}] {2} — {3} / {4}",
-                                            index, totalCount, item.Name, Protocol.FormatSize(done), Protocol.FormatSize(total)),
+                                            index, _queueTotalCount, item.Name, Protocol.FormatSize(done), Protocol.FormatSize(total)),
                                         speedText = Protocol.FormatSpeed(speed),
                                         pct = pct,
                                         mbps = mbps,
@@ -567,18 +615,21 @@ namespace LanFlashShare
                             catch { }
                         },
                         ct);
+
+                    _queuedKeys.Remove(item.UniqueKey);
+                    _queueCompletedCount++;
                 }
 
                 PostToWeb(new
                 {
                     type = "progress",
-                    text = "下载完成 · 已保存至 " + _downloadDir,
+                    text = string.Format("下载完成 ({0} 项) · 已保存至 {1}", _queueCompletedCount, _downloadDir),
                     speedText = "0.0 MB/s",
                     pct = 100,
                     mbps = 0.0,
                     active = false
                 });
-                PostToWeb(new { type = "toast", text = "下载完成！" });
+                PostToWeb(new { type = "toast", text = string.Format("下载完成 ({0} 项)！", _queueCompletedCount) });
             }
             catch (OperationCanceledException)
             {
@@ -606,6 +657,8 @@ namespace LanFlashShare
             }
             finally
             {
+                _downloadQueue.Clear();
+                _queuedKeys.Clear();
                 _isDownloading = false;
                 if (_downloadCts != null)
                 {
@@ -622,10 +675,32 @@ namespace LanFlashShare
             PostToWeb(new { type = "toast", text = "正在加载图片到剪贴板..." });
             try
             {
-                using (Image img = await FetchRemoteImageAsync(item))
+                byte[] bytes = await FetchRemoteImageBytesAsync(item);
+                try
                 {
-                    Clipboard.SetDataObject(new Bitmap(img), true, 10, 50);
-                    PostToWeb(new { type = "toast", text = "已复制图片到剪贴板: " + item.Name });
+                    using (MemoryStream imgStream = new MemoryStream(bytes))
+                    using (Image raw = Image.FromStream(imgStream))
+                    using (Bitmap bmp = new Bitmap(raw))
+                    {
+                        Clipboard.SetDataObject(new Bitmap(bmp), true, 10, 50);
+                        PostToWeb(new { type = "toast", text = "已复制图片到剪贴板: " + item.Name });
+                        return;
+                    }
+                }
+                catch
+                {
+                    string ext = (Path.GetExtension(item.Name) ?? string.Empty).ToLowerInvariant();
+                    string mime = ext == ".webp" ? "image/webp" :
+                                  ext == ".gif" ? "image/gif" :
+                                  ext == ".png" ? "image/png" :
+                                  (ext == ".heic" || ext == ".heif") ? "image/heic" : "image/jpeg";
+                    string dataUrl = "data:" + mime + ";base64," + Convert.ToBase64String(bytes);
+                    PostToWeb(new
+                    {
+                        type = "decodeToPng",
+                        name = item.Name,
+                        dataUrl = dataUrl
+                    });
                 }
             }
             catch (Exception ex)
@@ -634,7 +709,34 @@ namespace LanFlashShare
             }
         }
 
-        private static Task<Image> FetchRemoteImageAsync(RemoteFileItem item)
+        private void HandleClipboardPngBase64(Dictionary<string, object> msg)
+        {
+            string name = msg.ContainsKey("name") ? Convert.ToString(msg["name"]) : string.Empty;
+            bool ok = msg.ContainsKey("ok") && Convert.ToBoolean(msg["ok"]);
+            if (!ok)
+            {
+                string err = msg.ContainsKey("error") ? Convert.ToString(msg["error"]) : "无法解码该图片格式";
+                PostToWeb(new { type = "toast", text = "复制图片失败: " + err });
+                return;
+            }
+            try
+            {
+                string b64 = msg.ContainsKey("base64") ? Convert.ToString(msg["base64"]) : string.Empty;
+                byte[] pngBytes = Convert.FromBase64String(b64);
+                using (MemoryStream ms = new MemoryStream(pngBytes))
+                using (Image raw = Image.FromStream(ms))
+                {
+                    Clipboard.SetDataObject(new Bitmap(raw), true, 10, 50);
+                    PostToWeb(new { type = "toast", text = "已复制图片到剪贴板: " + name });
+                }
+            }
+            catch (Exception ex)
+            {
+                PostToWeb(new { type = "toast", text = "复制图片失败: " + ex.Message });
+            }
+        }
+
+        private static Task<byte[]> FetchRemoteImageBytesAsync(RemoteFileItem item)
         {
             return Task.Run(delegate
             {
@@ -648,12 +750,7 @@ namespace LanFlashShare
                 using (MemoryStream ms = new MemoryStream())
                 {
                     s.CopyTo(ms, 262144);
-                    byte[] bytes = ms.ToArray();
-                    using (MemoryStream imgStream = new MemoryStream(bytes))
-                    using (Image raw = Image.FromStream(imgStream))
-                    {
-                        return (Image)new Bitmap(raw);
-                    }
+                    return ms.ToArray();
                 }
             });
         }

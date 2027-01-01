@@ -414,6 +414,7 @@ namespace LanFlashShare
     shared: [],
     remote: [],
     chat: [],
+    lastStreamCount: 0,
     spark: [0,0,0,0,0,0,0,0,0,0,0,0],
     lbItem: null
   };
@@ -431,14 +432,14 @@ namespace LanFlashShare
   }
   function extClass(name) {
     const ext = (name.split('.').pop() || '').toLowerCase();
-    if (['png','jpg','jpeg','gif','bmp','webp'].includes(ext)) return ['ext-img', ext.toUpperCase()];
+    if (['png','jpg','jpeg','gif','bmp','webp','heic','heif'].includes(ext)) return ['ext-img', ext.toUpperCase()];
     if (['zip','rar','7z','tar','gz'].includes(ext)) return ['ext-zip', ext.toUpperCase()];
     if (['apk','ipa','exe','msi'].includes(ext)) return ['ext-apk', ext.toUpperCase()];
     return ['ext-def', (ext || 'FILE').slice(0,4).toUpperCase()];
   }
   function isImage(name) {
     const ext = (name.split('.').pop() || '').toLowerCase();
-    return ['png','jpg','jpeg','gif','bmp','webp'].includes(ext);
+    return ['png','jpg','jpeg','gif','bmp','webp','heic','heif'].includes(ext);
   }
   function formatTime(ts) {
     const d = new Date(ts);
@@ -564,9 +565,17 @@ namespace LanFlashShare
       }
     }).join('');
 
-    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    const prevTop = el.scrollTop;
+    const wasAtBottom = el.scrollHeight - prevTop - el.clientHeight < 80;
+    const hadNewItems = items.length > state.lastStreamCount;
+    const wasEmpty = state.lastStreamCount === 0;
+    state.lastStreamCount = items.length;
     el.innerHTML = html;
-    if (atBottom || items.length > 0) el.scrollTop = el.scrollHeight;
+    if (wasEmpty || (wasAtBottom && hadNewItems)) {
+      el.scrollTop = el.scrollHeight;
+    } else {
+      el.scrollTop = prevTop;
+    }
   }
 
   function copyB64(b64) {
@@ -682,6 +691,26 @@ namespace LanFlashShare
         updateSpark(msg.mbps || 0);
       } else if (msg.type === 'toast') {
         showToast(msg.text || '');
+      } else if (msg.type === 'decodeToPng') {
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const cv = document.createElement('canvas');
+            cv.width = img.naturalWidth || img.width;
+            cv.height = img.naturalHeight || img.height;
+            const ctx = cv.getContext('2d');
+            ctx.drawImage(img, 0, 0);
+            const pngUrl = cv.toDataURL('image/png');
+            const comma = pngUrl.indexOf(',');
+            sendCmd('clipboardPngBase64', { ok: true, name: msg.name, base64: comma >= 0 ? pngUrl.slice(comma + 1) : '' });
+          } catch (err) {
+            sendCmd('clipboardPngBase64', { ok: false, name: msg.name, error: String(err) });
+          }
+        };
+        img.onerror = () => {
+          sendCmd('clipboardPngBase64', { ok: false, name: msg.name, error: '当前系统不支持解码此图片格式' });
+        };
+        img.src = msg.dataUrl || '';
       }
     });
     sendCmd('ready');

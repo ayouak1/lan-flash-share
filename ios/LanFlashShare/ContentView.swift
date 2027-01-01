@@ -24,6 +24,11 @@ final class ShareViewModel: ObservableObject {
         }
     )
     private var downloadToken: DownloadCancellationToken?
+    private let queueLock = NSLock()
+    private var pendingQueue: [RemoteFileItem] = []
+    private var queuedIds = Set<String>()
+    private var queueTotalCount: Int = 0
+    private var queueCompletedCount: Int = 0
 
     var nodeId: String { discovery.nodeId }
 
@@ -129,46 +134,115 @@ final class ShareViewModel: ObservableObject {
     }
 
     func cancelDownload() {
+        queueLock.lock()
+        pendingQueue.removeAll()
+        queuedIds.removeAll()
+        queueLock.unlock()
         downloadToken?.cancel()
     }
 
     func startDownload(queue: [RemoteFileItem]) {
-        if isDownloading || queue.isEmpty { return }
+        guard !queue.isEmpty else { return }
+
+        queueLock.lock()
+        if !isDownloading {
+            pendingQueue.removeAll()
+            queuedIds.removeAll()
+            queueCompletedCount = 0
+            queueTotalCount = 0
+        }
+        var added = 0
+        for item in queue {
+            if queuedIds.contains(item.id) { continue }
+            pendingQueue.append(item)
+            queuedIds.insert(item.id)
+            queueTotalCount += 1
+            added += 1
+        }
+        let alreadyRunning = isDownloading
+        let curDone = queueCompletedCount
+        let curTotal = queueTotalCount
+        if !alreadyRunning && added > 0 {
+            isDownloading = true
+        }
+        queueLock.unlock()
+
+        if added == 0 {
+            statusText = "所选文件已在下载队列中"
+            return
+        }
+        if alreadyRunning {
+            statusText = "已追加 \(added) 个文件到队列 (\(curDone + 1)/\(curTotal))"
+            return
+        }
+
         let token = DownloadCancellationToken()
         downloadToken = token
-        isDownloading = true
         progressValue = 0
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
             do {
-                for (idx, item) in queue.enumerated() {
+                while true {
+                    self.queueLock.lock()
+                    guard !self.pendingQueue.isEmpty else {
+                        self.queueLock.unlock()
+                        break
+                    }
+                    let item = self.pendingQueue.removeFirst()
+                    let currentIndex = self.queueCompletedCount + 1
+                    self.queueLock.unlock()
+
                     let saved = try MultiDownloader.downloadFile(item: item, token: token) { done, total, speed in
                         let pct = total > 0 ? min(1.0, Double(done) / Double(total)) : 1.0
+                        self.queueLock.lock()
+                        let latestTotal = self.queueTotalCount
+                        self.queueLock.unlock()
                         DispatchQueue.main.async {
-                            self?.progressValue = pct
-                            self?.statusText = "[\(idx + 1)/\(queue.count)] \(item.name) — \(Protocol.formatSize(done)) / \(Protocol.formatSize(total)) (\(Protocol.formatSpeed(speed)))"
+                            self.progressValue = pct
+                            self.statusText = "[\(currentIndex)/\(latestTotal)] \(item.name) — \(Protocol.formatSize(done)) / \(Protocol.formatSize(total)) (\(Protocol.formatSpeed(speed)))"
                         }
                     }
+
+                    self.queueLock.lock()
+                    self.queuedIds.remove(item.id)
+                    self.queueCompletedCount += 1
+                    self.queueLock.unlock()
+
                     DispatchQueue.main.async {
-                        self?.statusText = "完成: \(saved.lastPathComponent)"
+                        self.statusText = "完成: \(saved.lastPathComponent)"
                     }
                 }
+                self.queueLock.lock()
+                let doneTotal = self.queueCompletedCount
+                self.pendingQueue.removeAll()
+                self.queuedIds.removeAll()
+                self.queueLock.unlock()
+
                 DispatchQueue.main.async {
-                    self?.progressValue = 1.0
-                    self?.statusText = "全部下载完成！已保存至 \(self?.downloadDirName ?? "LanShare")"
-                    self?.isDownloading = false
+                    self.progressValue = 1.0
+                    self.statusText = "全部下载完成 (\(doneTotal) 项)！已保存至 \(self.downloadDirName)"
+                    self.isDownloading = false
                 }
             } catch is CancellationError {
+                self.queueLock.lock()
+                self.pendingQueue.removeAll()
+                self.queuedIds.removeAll()
+                self.queueLock.unlock()
                 DispatchQueue.main.async {
-                    self?.progressValue = 0
-                    self?.statusText = "下载已取消"
-                    self?.isDownloading = false
+                    self.progressValue = 0
+                    self.statusText = "下载已取消"
+                    self.isDownloading = false
                 }
             } catch {
+                self.queueLock.lock()
+                self.pendingQueue.removeAll()
+                self.queuedIds.removeAll()
+                self.queueLock.unlock()
                 DispatchQueue.main.async {
-                    self?.progressValue = 0
-                    self?.statusText = "下载失败: \(error.localizedDescription)"
-                    self?.isDownloading = false
+                    self.progressValue = 0
+                    self.statusText = "下载失败: \(error.localizedDescription)"
+                    self.isDownloading = false
                 }
             }
         }
@@ -418,7 +492,7 @@ struct ContentView: View {
 
             if vm.sharedFiles.isEmpty {
                 Spacer()
-                Text("点击右上角「+ 选择文件」\n同局域网设备打开即可匿名看见并下载")
+                Text("点击右上角「+ 相册」连选照片视频，或「+ 文件」\n同局域网设备打开即可匿名看见并极速下载")
                     .font(.system(size: 12))
                     .multilineTextAlignment(.center)
                     .foregroundColor(Color(red: 0.580, green: 0.639, blue: 0.722))
@@ -848,33 +922,67 @@ private struct PhotoLibraryPicker: UIViewControllerRepresentable {
 
             let group = DispatchGroup()
             let lock = NSLock()
-            var urls: [URL] = []
-            let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("LanSharePicker", isDirectory: true)
-            try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            var orderedUrls: [URL?] = Array(repeating: nil, count: results.count)
+            let batchDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("LanSharePicker", isDirectory: true)
+                .appendingPathComponent(UUID().uuidString.prefix(8).lowercased(), isDirectory: true)
+            try? FileManager.default.createDirectory(at: batchDir, withIntermediateDirectories: true)
 
-            for res in results {
+            for (idx, res) in results.enumerated() {
                 let provider = res.itemProvider
                 let typeId = provider.registeredTypeIdentifiers.first ?? UTType.item.identifier
                 group.enter()
                 provider.loadFileRepresentation(forTypeIdentifier: typeId) { srcUrl, _ in
                     defer { group.leave() }
                     guard let srcUrl = srcUrl else { return }
-                    let name = srcUrl.lastPathComponent
-                    let dstUrl = tempDir.appendingPathComponent("\(UUID().uuidString.prefix(6))_\(name)")
+                    let rawExt = srcUrl.pathExtension.lowercased()
+                    let isHeic = (rawExt == "heic" || rawExt == "heif")
+
+                    if isHeic,
+                       let img = UIImage(contentsOfFile: srcUrl.path),
+                       let jpgData = img.jpegData(compressionQuality: 0.92) {
+                        let baseStem = srcUrl.deletingPathExtension().lastPathComponent
+                        lock.lock()
+                        let dstUrl = Self.uniqueFileURL(in: batchDir, fileName: "\(baseStem).jpg")
+                        try? jpgData.write(to: dstUrl)
+                        orderedUrls[idx] = dstUrl
+                        lock.unlock()
+                        return
+                    }
+
+                    let cleanName = srcUrl.lastPathComponent
+                    lock.lock()
+                    let dstUrl = Self.uniqueFileURL(in: batchDir, fileName: cleanName)
                     do {
                         try FileManager.default.copyItem(at: srcUrl, to: dstUrl)
-                        lock.lock()
-                        urls.append(dstUrl)
-                        lock.unlock()
+                        orderedUrls[idx] = dstUrl
                     } catch { }
+                    lock.unlock()
                 }
             }
 
             group.notify(queue: .main) {
+                let urls = orderedUrls.compactMap { $0 }
                 if !urls.isEmpty {
                     self.onPicked(urls)
                 }
             }
+        }
+
+        private static func uniqueFileURL(in dir: URL, fileName: String) -> URL {
+            var candidate = dir.appendingPathComponent(fileName)
+            if !FileManager.default.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+            let stem = candidate.deletingPathExtension().lastPathComponent
+            let ext = candidate.pathExtension
+            var seq = 1
+            while FileManager.default.fileExists(atPath: candidate.path) {
+                let next = ext.isEmpty ? "\(stem) (\(seq))" : "\(stem) (\(seq)).\(ext)"
+                candidate = dir.appendingPathComponent(next)
+                seq += 1
+            }
+            return candidate
         }
     }
 }

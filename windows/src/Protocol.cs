@@ -31,7 +31,9 @@ namespace LanFlashShare
         {
             if (string.IsNullOrEmpty(fileName)) return false;
             string ext = Path.GetExtension(fileName).ToLowerInvariant();
-            return ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".gif" || ext == ".bmp";
+            return ext == ".jpg" || ext == ".jpeg" || ext == ".png" ||
+                ext == ".gif" || ext == ".bmp" || ext == ".webp" ||
+                ext == ".heic" || ext == ".heif";
         }
 
         public static string FormatSize(long bytes)

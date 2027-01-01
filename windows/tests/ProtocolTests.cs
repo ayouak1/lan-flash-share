@@ -50,9 +50,11 @@ class ProtocolTests
 
         try
         {
-            // 1. Filename sanitization
+            // 1. Filename sanitization & image extension detection
             Assert(MultiDownloader.SanitizeFileName("../../evil.txt") == "evil.txt", "Sanitize traversal");
             Assert(MultiDownloader.SanitizeFileName("") == "download.bin", "Sanitize empty");
+            Assert(Protocol.IsImageFile("photo.webp") && Protocol.IsImageFile("IMG_0001.HEIC") && Protocol.IsImageFile("shot.heif"), "Modern image formats recognized");
+            Assert(!Protocol.IsImageFile("archive.zip"), "Non-image rejected");
 
             // 2. Create test files: 0-byte, 128KB, 16MB random, Unicode name
             string emptyFile = Path.Combine(srcDir, "empty.bin");
