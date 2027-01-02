@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import PhotosUI
 import UniformTypeIdentifiers
 
@@ -29,6 +30,10 @@ final class ShareViewModel: ObservableObject {
     private var queuedIds = Set<String>()
     private var queueTotalCount: Int = 0
     private var queueCompletedCount: Int = 0
+    private let lifecycleQueue = DispatchQueue(label: "com.lanflash.lifecycle", qos: .userInitiated)
+    private let lifecycleLock = NSLock()
+    private var isForeground: Bool = true
+    private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
 
     var nodeId: String { discovery.nodeId }
 
@@ -38,9 +43,87 @@ final class ShareViewModel: ObservableObject {
                 self?.chatMessages = msgs
             }
         }
+        server.onPortChanged = { [weak self] newPort in
+            DispatchQueue.main.async {
+                self?.serverPort = newPort
+            }
+            self?.discovery.broadcastNow()
+        }
         server.start(preferredPort: Int(Protocol.defaultHttpPort))
         serverPort = server.port
         discovery.start()
+    }
+
+    func handleDidEnterBackground() {
+        lifecycleLock.lock()
+        isForeground = false
+        lifecycleLock.unlock()
+
+        if isDownloading {
+            cancelDownload()
+        }
+        let app = UIApplication.shared
+        if bgTaskId != .invalid {
+            app.endBackgroundTask(bgTaskId)
+            bgTaskId = .invalid
+        }
+        var taskId: UIBackgroundTaskIdentifier = .invalid
+        taskId = app.beginBackgroundTask(withName: "LanFlashSuspend") { [weak self] in
+            if taskId != .invalid {
+                app.endBackgroundTask(taskId)
+            }
+            self?.bgTaskId = .invalid
+        }
+        bgTaskId = taskId
+
+        lifecycleQueue.async { [weak self] in
+            guard let self = self else {
+                if taskId != .invalid { app.endBackgroundTask(taskId) }
+                return
+            }
+            self.lifecycleLock.lock()
+            let shouldSuspend = !self.isForeground
+            self.lifecycleLock.unlock()
+
+            if shouldSuspend {
+                self.discovery.suspendForBackground()
+                self.server.suspendListening()
+            }
+            DispatchQueue.main.async {
+                if taskId != .invalid {
+                    app.endBackgroundTask(taskId)
+                }
+                if self.bgTaskId == taskId {
+                    self.bgTaskId = .invalid
+                }
+            }
+        }
+    }
+
+    func handleWillEnterForeground() {
+        lifecycleLock.lock()
+        isForeground = true
+        lifecycleLock.unlock()
+
+        if bgTaskId != .invalid {
+            UIApplication.shared.endBackgroundTask(bgTaskId)
+            bgTaskId = .invalid
+        }
+
+        lifecycleQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.lifecycleLock.lock()
+            let shouldResume = self.isForeground
+            self.lifecycleLock.unlock()
+            guard shouldResume else { return }
+
+            self.server.resumeListening()
+            let latestPort = self.server.port
+            DispatchQueue.main.async {
+                self.serverPort = latestPort
+            }
+            self.discovery.resumeFromBackground()
+        }
     }
 
     deinit {
@@ -421,9 +504,19 @@ struct ContentView: View {
             let tab = vm.importFromShareExtension(url: url, senderName: nickname)
             if tab >= 0 { selectedTab = tab }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            previewItem = nil
+            vm.handleDidEnterBackground()
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            vm.handleWillEnterForeground()
             let tab = vm.importFromShareExtension(url: nil, senderName: nickname)
             if tab >= 0 { selectedTab = tab }
+        }
+        .onChange(of: vm.remoteFiles) { latest in
+            if let currentPreview = previewItem, !latest.contains(where: { $0.id == currentPreview.id }) {
+                previewItem = nil
+            }
         }
         .sheet(item: $previewItem) { item in
             ImagePreviewSheet(item: item) {

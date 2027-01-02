@@ -25,6 +25,9 @@ final class UdpDiscovery {
     private var peers: [String: PeerState] = [:]
     private var udpFd: Int32 = -1
     private var running = false
+    private var suspendedInBackground = false
+    private var sessionGen: UInt64 = 0
+    private var beaconTimer: DispatchSourceTimer?
     private let rxQueue = DispatchQueue(label: "com.lanflash.udp.rx", qos: .userInitiated)
     private let txQueue = DispatchQueue(label: "com.lanflash.udp.tx", qos: .utility)
 
@@ -39,11 +42,18 @@ final class UdpDiscovery {
     }
 
     func start() {
-        if running { return }
+        lock.lock()
+        if running && udpFd >= 0 {
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+
         let fd = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
         guard fd >= 0 else { return }
 
         var yes: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
         setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &yes, socklen_t(MemoryLayout<Int32>.size))
         setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, socklen_t(MemoryLayout<Int32>.size))
@@ -64,21 +74,85 @@ final class UdpDiscovery {
             return
         }
 
+        lock.lock()
+        if running && udpFd >= 0 {
+            lock.unlock()
+            Darwin.close(fd)
+            return
+        }
+        beaconTimer?.cancel()
+        beaconTimer = nil
         udpFd = fd
         running = true
+        suspendedInBackground = false
+        sessionGen &+= 1
+        let gen = sessionGen
 
-        rxQueue.async { [weak self] in self?.receiveLoop() }
-        txQueue.async { [weak self] in self?.beaconAndExpiryLoop() }
+        let timer = DispatchSource.makeTimerSource(queue: txQueue)
+        timer.schedule(
+            deadline: .now() + Protocol.beaconIntervalSec,
+            repeating: Protocol.beaconIntervalSec
+        )
+        timer.setEventHandler { [weak self] in
+            self?.handleBeaconTick(gen: gen)
+        }
+        beaconTimer = timer
+        lock.unlock()
+
+        timer.resume()
+        rxQueue.async { [weak self] in self?.receiveLoop(fd: fd, gen: gen) }
+        broadcastNow()
         sendDiscoverProbe()
     }
 
-    func stop() {
+    func suspendForBackground() {
         sendBye()
+
+        var hadPeers = false
+        var hadFiles = false
+        lock.lock()
+        suspendedInBackground = true
         running = false
-        if udpFd >= 0 {
-            Darwin.close(udpFd)
-            udpFd = -1
+        sessionGen &+= 1
+        let oldTimer = beaconTimer
+        beaconTimer = nil
+        let oldFd = udpFd
+        udpFd = -1
+        hadPeers = !peers.isEmpty
+        hadFiles = peers.values.contains { !$0.files.isEmpty }
+        peers.removeAll()
+        lock.unlock()
+
+        oldTimer?.cancel()
+        if oldFd >= 0 {
+            Darwin.shutdown(oldFd, SHUT_RDWR)
+            Darwin.close(oldFd)
         }
+        if hadFiles {
+            emitMergedFiles()
+        }
+        if hadPeers {
+            emitPeerCount(0)
+        }
+    }
+
+    func resumeFromBackground() {
+        lock.lock()
+        suspendedInBackground = false
+        let alreadyRunning = running && udpFd >= 0
+        lock.unlock()
+
+        if alreadyRunning {
+            pruneExpiredPeers()
+            broadcastNow()
+            sendDiscoverProbe()
+        } else {
+            start()
+        }
+    }
+
+    func stop() {
+        suspendForBackground()
     }
 
     func sendDiscoverProbe() {
@@ -101,14 +175,26 @@ final class UdpDiscovery {
         )
     }
 
+    private func currentUdpFd() -> Int32 {
+        lock.lock()
+        defer { lock.unlock() }
+        return running ? udpFd : -1
+    }
+
+    private func isSessionActive(gen: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return running && sessionGen == gen && udpFd >= 0
+    }
+
     func broadcastNow() {
-        guard udpFd >= 0 else { return }
+        guard currentUdpFd() >= 0 else { return }
         let pkt = buildBeaconPacket()
         txQueue.async { [weak self] in self?.broadcastPacket(pkt) }
     }
 
     func sendBye() {
-        guard udpFd >= 0 else { return }
+        guard currentUdpFd() >= 0 else { return }
         let pkt = BeaconPacket(v: 1, id: nodeId, port: nil, count: nil, totalSize: nil, bye: true, discover: nil, chatCount: nil, chatHash: nil)
         broadcastPacket(pkt)
     }
@@ -138,18 +224,20 @@ final class UdpDiscovery {
     }
 
     private func broadcastPacket(_ pkt: BeaconPacket) {
-        guard udpFd >= 0, let data = try? JSONEncoder().encode(pkt) else { return }
+        guard currentUdpFd() >= 0, let data = try? JSONEncoder().encode(pkt) else { return }
         for ip in Protocol.getBroadcastAddresses() {
             sendData(data, toIp: ip, port: Protocol.discoveryPort)
         }
     }
 
     private func sendPacket(_ pkt: BeaconPacket, toIp ip: String, port: UInt16) {
-        guard udpFd >= 0, let data = try? JSONEncoder().encode(pkt) else { return }
+        guard currentUdpFd() >= 0, let data = try? JSONEncoder().encode(pkt) else { return }
         sendData(data, toIp: ip, port: port)
     }
 
     private func sendData(_ data: Data, toIp ip: String, port: UInt16) {
+        let fd = currentUdpFd()
+        guard fd >= 0 else { return }
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
@@ -160,23 +248,66 @@ final class UdpDiscovery {
             guard let base = rawBuf.baseAddress else { return }
             _ = withUnsafePointer(to: &addr) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.sendto(udpFd, base, data.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    Darwin.sendto(fd, base, data.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
                 }
             }
         }
     }
 
-    private func receiveLoop() {
+    private func handleBrokenUdpSocket(gen: UInt64) {
+        lock.lock()
+        guard running && sessionGen == gen else {
+            lock.unlock()
+            return
+        }
+        running = false
+        sessionGen &+= 1
+        let oldTimer = beaconTimer
+        beaconTimer = nil
+        let oldFd = udpFd
+        udpFd = -1
+        let isSuspended = suspendedInBackground
+        lock.unlock()
+
+        oldTimer?.cancel()
+        if oldFd >= 0 {
+            Darwin.shutdown(oldFd, SHUT_RDWR)
+            Darwin.close(oldFd)
+        }
+
+        if !isSuspended {
+            txQueue.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                guard let self = self else { return }
+                self.lock.lock()
+                let shouldRestart = !self.suspendedInBackground && !self.running
+                self.lock.unlock()
+                if shouldRestart {
+                    self.start()
+                }
+            }
+        }
+    }
+
+    private func receiveLoop(fd: Int32, gen: UInt64) {
         var buf = [UInt8](repeating: 0, count: 4096)
-        while running && udpFd >= 0 {
+        while isSessionActive(gen: gen) {
             var srcAddr = sockaddr_in()
             var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
             let n = withUnsafeMutablePointer(to: &srcAddr) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.recvfrom(udpFd, &buf, buf.count, 0, $0, &addrLen)
+                    Darwin.recvfrom(fd, &buf, buf.count, 0, $0, &addrLen)
                 }
             }
-            if n <= 0 { continue }
+            if n <= 0 {
+                let err = Darwin.errno
+                if !isSessionActive(gen: gen) { break }
+                if n < 0 && (err == EINTR || err == EAGAIN || err == EWOULDBLOCK) {
+                    Darwin.usleep(20_000)
+                    continue
+                }
+                handleBrokenUdpSocket(gen: gen)
+                break
+            }
 
             var ipBuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
             inet_ntop(AF_INET, &srcAddr.sin_addr, &ipBuf, socklen_t(INET_ADDRSTRLEN))
@@ -339,30 +470,29 @@ final class UdpDiscovery {
         }.resume()
     }
 
-    private func beaconAndExpiryLoop() {
-        while running {
-            Thread.sleep(forTimeInterval: Protocol.beaconIntervalSec)
-            if !running { break }
+    private func handleBeaconTick(gen: UInt64) {
+        guard isSessionActive(gen: gen) else { return }
+        broadcastPacket(buildBeaconPacket())
+        pruneExpiredPeers()
+    }
 
-            broadcastPacket(buildBeaconPacket())
-
-            let now = Date()
-            var expired = false
-            var peerCount = 0
-            lock.lock()
-            for key in Array(peers.keys) {
-                if let p = peers[key], now.timeIntervalSince(p.lastSeen) > Protocol.peerTimeoutSec {
-                    peers.removeValue(forKey: key)
-                    expired = true
-                }
+    private func pruneExpiredPeers() {
+        let now = Date()
+        var expired = false
+        var peerCount = 0
+        lock.lock()
+        for key in Array(peers.keys) {
+            if let p = peers[key], now.timeIntervalSince(p.lastSeen) > Protocol.peerTimeoutSec {
+                peers.removeValue(forKey: key)
+                expired = true
             }
-            peerCount = peers.count
-            lock.unlock()
+        }
+        peerCount = peers.count
+        lock.unlock()
 
-            if expired {
-                emitMergedFiles()
-                emitPeerCount(peerCount)
-            }
+        if expired {
+            emitMergedFiles()
+            emitPeerCount(peerCount)
         }
     }
 

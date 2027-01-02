@@ -8,40 +8,100 @@ final class HttpFileServer {
     let chat = ChatStore()
     private var listenFd: Int32 = -1
     private var running = false
+    private var suspendedInBackground = false
+    private var sessionGen: UInt64 = 0
+    private var preferredPort: Int = Int(Protocol.defaultHttpPort)
     private(set) var port: Int = Int(Protocol.defaultHttpPort)
+    var onPortChanged: ((Int) -> Void)?
     private let acceptQueue = DispatchQueue(label: "com.lanflash.http.accept", qos: .userInitiated)
     private let clientQueue = DispatchQueue(label: "com.lanflash.http.client", qos: .userInitiated, attributes: .concurrent)
 
     func start(preferredPort: Int = Int(Protocol.defaultHttpPort)) {
-        if running { return }
-        var fd = bindListenSocket(port: preferredPort)
-        var actualPort = preferredPort
+        lock.lock()
+        if running && listenFd >= 0 {
+            lock.unlock()
+            return
+        }
+        self.preferredPort = preferredPort
+        let targetPort = self.port > 0 ? self.port : preferredPort
+        lock.unlock()
+
+        var fd = bindListenSocket(port: targetPort)
+        var actualPort = targetPort
+        if fd < 0 && targetPort != preferredPort {
+            fd = bindListenSocket(port: preferredPort)
+            actualPort = preferredPort
+        }
         if fd < 0 {
             fd = bindListenSocket(port: 0)
             if fd >= 0 {
                 var sin = sockaddr_in()
                 var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-                if getsockname(fd, withUnsafeMutablePointer(to: &sin, { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { $0 } }), &len) == 0 {
+                let ok = withUnsafeMutablePointer(to: &sin) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        Darwin.getsockname(fd, $0, &len)
+                    }
+                }
+                if ok == 0 {
                     actualPort = Int(UInt16(bigEndian: sin.sin_port))
                 }
             }
         }
         guard fd >= 0 else { return }
+
+        var portChanged = false
+        lock.lock()
+        if running && listenFd >= 0 {
+            lock.unlock()
+            Darwin.close(fd)
+            return
+        }
         listenFd = fd
+        portChanged = (port != actualPort)
         port = actualPort
         running = true
+        suspendedInBackground = false
+        sessionGen &+= 1
+        let gen = sessionGen
+        lock.unlock()
+
+        if portChanged {
+            onPortChanged?(actualPort)
+        }
 
         acceptQueue.async { [weak self] in
-            self?.acceptLoop()
+            self?.acceptLoop(fd: fd, gen: gen)
+        }
+    }
+
+    func suspendListening() {
+        lock.lock()
+        suspendedInBackground = true
+        running = false
+        sessionGen &+= 1
+        let oldFd = listenFd
+        listenFd = -1
+        lock.unlock()
+
+        if oldFd >= 0 {
+            Darwin.shutdown(oldFd, SHUT_RDWR)
+            Darwin.close(oldFd)
+        }
+    }
+
+    func resumeListening() {
+        lock.lock()
+        suspendedInBackground = false
+        let alreadyRunning = running && listenFd >= 0
+        let target = port > 0 ? port : preferredPort
+        lock.unlock()
+        if !alreadyRunning {
+            start(preferredPort: target)
         }
     }
 
     func stop() {
-        running = false
-        if listenFd >= 0 {
-            Darwin.close(listenFd)
-            listenFd = -1
-        }
+        suspendListening()
         clearFiles()
     }
 
@@ -129,22 +189,72 @@ final class HttpFileServer {
         return (orderedIds.count, total)
     }
 
-    private func acceptLoop() {
-        while running && listenFd >= 0 {
+    private func isSessionActive(gen: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return running && sessionGen == gen && listenFd >= 0
+    }
+
+    private func handleBrokenListenSocket(gen: UInt64) {
+        lock.lock()
+        guard running && sessionGen == gen else {
+            lock.unlock()
+            return
+        }
+        running = false
+        sessionGen &+= 1
+        let oldFd = listenFd
+        listenFd = -1
+        let isSuspended = suspendedInBackground
+        let targetPort = port > 0 ? port : preferredPort
+        lock.unlock()
+
+        if oldFd >= 0 {
+            Darwin.shutdown(oldFd, SHUT_RDWR)
+            Darwin.close(oldFd)
+        }
+
+        if !isSuspended {
+            acceptQueue.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                guard let self = self else { return }
+                self.lock.lock()
+                let shouldRestart = !self.suspendedInBackground && !self.running
+                self.lock.unlock()
+                if shouldRestart {
+                    self.start(preferredPort: targetPort)
+                }
+            }
+        }
+    }
+
+    private func acceptLoop(fd: Int32, gen: UInt64) {
+        while isSessionActive(gen: gen) {
             var addr = sockaddr_in()
             var len = socklen_t(MemoryLayout<sockaddr_in>.size)
             let clientFd = withUnsafeMutablePointer(to: &addr) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.accept(listenFd, $0, &len)
+                    Darwin.accept(fd, $0, &len)
                 }
             }
-            if clientFd < 0 { continue }
+            if clientFd < 0 {
+                let err = Darwin.errno
+                if !isSessionActive(gen: gen) { break }
+                if err == EINTR || err == EAGAIN || err == EWOULDBLOCK {
+                    Darwin.usleep(10_000)
+                    continue
+                }
+                handleBrokenListenSocket(gen: gen)
+                break
+            }
             var yes: Int32 = 1
             setsockopt(clientFd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
             var nodelay: Int32 = 1
             setsockopt(clientFd, IPPROTO_TCP, TCP_NODELAY, &nodelay, socklen_t(MemoryLayout<Int32>.size))
             var sndbuf = Protocol.socketBufferSize
             setsockopt(clientFd, SOL_SOCKET, SO_SNDBUF, &sndbuf, socklen_t(MemoryLayout<Int32>.size))
+            var tv = timeval(tv_sec: 15, tv_usec: 0)
+            setsockopt(clientFd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            setsockopt(clientFd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
             clientQueue.async { [weak self] in
                 self?.handleClient(fd: clientFd)

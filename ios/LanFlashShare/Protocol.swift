@@ -61,19 +61,43 @@ enum Protocol {
                 let flags = Int32(current.pointee.ifa_flags)
                 let isUp = (flags & IFF_UP) != 0
                 let isLoopback = (flags & IFF_LOOPBACK) != 0
-                if isUp && !isLoopback,
+                let supportsBroadcast = (flags & IFF_BROADCAST) != 0
+                let isPointToPoint = (flags & IFF_POINTOPOINT) != 0
+                if isUp && !isLoopback && supportsBroadcast && !isPointToPoint,
                    let addr = current.pointee.ifa_addr,
-                   addr.pointee.sa_family == UInt8(AF_INET),
-                   let mask = current.pointee.ifa_netmask {
-                    let ip = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
-                    let netmask = mask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
-                    let bcast = ip | (~netmask)
-                    var inAddr = in_addr(s_addr: bcast)
-                    var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-                    if inet_ntop(AF_INET, &inAddr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
-                        let str = String(cString: buf)
-                        if seen.insert(str).inserted {
-                            result.append(str)
+                   Int(addr.pointee.sa_len) >= MemoryLayout<sockaddr_in>.size,
+                   addr.pointee.sa_family == UInt8(AF_INET) {
+                    var sinAddr = sockaddr_in()
+                    memcpy(&sinAddr, addr, MemoryLayout<sockaddr_in>.size)
+
+                    var bcastAddr: in_addr?
+                    if let dst = current.pointee.ifa_dstaddr,
+                       Int(dst.pointee.sa_len) >= MemoryLayout<sockaddr_in>.size,
+                       dst.pointee.sa_family == UInt8(AF_INET) {
+                        var sinDst = sockaddr_in()
+                        memcpy(&sinDst, dst, MemoryLayout<sockaddr_in>.size)
+                        if sinDst.sin_addr.s_addr != 0 {
+                            bcastAddr = sinDst.sin_addr
+                        }
+                    }
+                    if bcastAddr == nil,
+                       let mask = current.pointee.ifa_netmask,
+                       Int(mask.pointee.sa_len) >= MemoryLayout<sockaddr_in>.size,
+                       mask.pointee.sa_family == UInt8(AF_INET) {
+                        var sinMask = sockaddr_in()
+                        memcpy(&sinMask, mask, MemoryLayout<sockaddr_in>.size)
+                        let ip = sinAddr.sin_addr.s_addr
+                        let netmask = sinMask.sin_addr.s_addr
+                        bcastAddr = in_addr(s_addr: ip | (~netmask))
+                    }
+
+                    if var inAddr = bcastAddr {
+                        var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                        if inet_ntop(AF_INET, &inAddr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
+                            let str = String(cString: buf)
+                            if seen.insert(str).inserted {
+                                result.append(str)
+                            }
                         }
                     }
                 }
